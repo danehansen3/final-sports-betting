@@ -125,3 +125,18 @@ def test_polymarket_moneyline_matches_game_and_teams(session, make_fetched):
     quotes = {q.market_id: q for q in session.scalars(select(ExchangeQuoteSnapshot))}
     a, b = (quotes[m.id] for m in mkts)
     assert a.yes_ask + b.yes_bid == 1 and a.yes_bid + b.yes_ask == 1  # complementary books
+
+
+def test_polymarket_pagination_stops_if_cursor_ignored(sessions, tmp_path):
+    import httpx
+
+    from sports_betting.ingest.http import HttpClient
+    from sports_betting.ingest.pipeline import Pipeline
+    from sports_betting.ingest.raw_store import RawStore
+    from sports_betting.ingest.sources.polymarket.client import PolymarketClient
+
+    page = {"events": [{"slug": "nba-bos-det-2026-12-05", "markets": []}], "next_cursor": "abc"}
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json=page))  # same page forever
+    p = Pipeline(HttpClient("test", default_min_interval=0, transport=transport), RawStore(tmp_path), sessions)
+    pages = list(PolymarketClient(p, "basketball", "nba").game_events(closed=True))
+    assert len(pages) == 2  # second request repeats the first page -> stop
