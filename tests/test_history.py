@@ -140,3 +140,11 @@ def test_polymarket_pagination_stops_if_cursor_ignored(sessions, tmp_path):
     p = Pipeline(HttpClient("test", default_min_interval=0, transport=transport), RawStore(tmp_path), sessions)
     pages = list(PolymarketClient(p, "basketball", "nba").game_events(closed=True))
     assert len(pages) == 2  # second request repeats the first page -> stop
+
+
+def test_summary_without_stats_yields_no_team_box():
+    """~13% of ESPN games 2012-13..2017-18 list players with only '--'/0 stats; we load no box for them
+    (stats.nba.com covers those games)."""
+    box = espn_parse.parse_summary_box(load_fixture("espn_summary_no_team_stats.json"))
+    assert box["teams"] == []
+    assert box["players"] and all(p["did_not_play"] for p in box["players"])

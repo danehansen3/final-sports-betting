@@ -166,3 +166,12 @@ def test_pipeline_records_http_errors(sessions, tmp_path):
     assert p.fetch("espn", "prop_bets", "https://example.test/x", ok_statuses=frozenset({200, 404})) is None
     with sessions() as s:
         assert s.scalar(select(FetchLog.status)) == 404
+
+
+def test_upsert_batches_past_parameter_limit(session):
+    from sports_betting.db.models import League
+    from sports_betting.db.repo import upsert
+
+    rows = [{"sport": "s", "code": f"c{i}", "name": "n"} for i in range(25_000)]  # 75k params in one go
+    upsert(session, League, rows, ["sport", "code"], ["name"])
+    assert count(session, League) == 25_000

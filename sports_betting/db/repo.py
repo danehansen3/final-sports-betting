@@ -8,6 +8,8 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+MAX_PARAMS = 60_000  # Postgres allows 65,535 bind parameters per statement
+
 
 def upsert(
     session: Session,
@@ -16,17 +18,21 @@ def upsert(
     conflict_cols: Sequence[str],
     update_cols: Sequence[str] | None = None,
 ) -> None:
-    """INSERT ... ON CONFLICT (conflict_cols) DO UPDATE SET update_cols (or DO NOTHING)."""
+    """INSERT ... ON CONFLICT (conflict_cols) DO UPDATE SET update_cols (or DO NOTHING).
+    Batches rows so a statement never exceeds Postgres' 65,535 bind-parameter limit."""
     if not rows:
         return
-    stmt = pg_insert(model).values(list(rows))
-    if update_cols:
-        stmt = stmt.on_conflict_do_update(
-            index_elements=list(conflict_cols), set_={c: stmt.excluded[c] for c in update_cols}
-        )
-    else:
-        stmt = stmt.on_conflict_do_nothing(index_elements=list(conflict_cols))
-    session.execute(stmt)
+    rows = list(rows)
+    batch = max(1, MAX_PARAMS // max(len(rows[0]), 1))
+    for i in range(0, len(rows), batch):
+        stmt = pg_insert(model).values(rows[i:i + batch])
+        if update_cols:
+            stmt = stmt.on_conflict_do_update(
+                index_elements=list(conflict_cols), set_={c: stmt.excluded[c] for c in update_cols}
+            )
+        else:
+            stmt = stmt.on_conflict_do_nothing(index_elements=list(conflict_cols))
+        session.execute(stmt)
 
 
 def _norm(v: Any) -> Any:

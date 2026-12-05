@@ -118,7 +118,7 @@ def load_player_game_log(s: Session, f: Fetched) -> dict:
                            "starter": None, "did_not_play": False, "dnp_reason": None, "minutes": r["MIN"],
                            "plus_minus": r["PLUS_MINUS"], "fetch_id": f.fetch_id, **parse.box(r)}
     rows = list(out.values())
-    for i in range(0, len(rows), 5000):
-        upsert(s, PlayerBox, rows[i:i + 5000], ["game_id", "player_id", "source"],
+    if rows:
+        upsert(s, PlayerBox, rows, ["game_id", "player_id", "source"],
                [c for c in rows[0] if c not in ("game_id", "player_id", "source")])
     return {"player_rows": len(rows), "unmatched_game_rows": unmatched_game, **matcher.stats}
