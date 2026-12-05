@@ -54,6 +54,24 @@ def run_backtest(models: list[str], wf: WalkForwardConfig, sizing: betting.Sizin
             print(f"-- betting at {k} prices --\n{v.round(4).to_string()}")
 
     (out_dir / "summary.json").write_text(json.dumps(summaries, indent=2, default=float))
+    _append_trials(out_dir, summaries, wf, sizing, kalshi_minutes_before_tip)
     table = pd.DataFrame({k: v["overall"] for k, v in summaries.items()}).T
     print(f"\n=== overall ===\n{table.round(4).to_string()}\n\nreport: {out_dir}")
     return out_dir
+
+
+def _append_trials(out_dir: Path, summaries: dict, wf: WalkForwardConfig, sizing: betting.SizingConfig,
+                   minutes_before_tip: int) -> None:
+    """Every model x price-source result is a trial. The ledger is the denominator for overfitting checks
+    (probability of backtest overfitting, deflated Sharpe): we never report a best result without it."""
+    ledger = out_dir.parent / "trials.csv"
+    rows = []
+    for model, res in summaries.items():
+        base = {"run": out_dir.name, "model": model, "walk_forward": json.dumps(asdict(wf)),
+                "sizing": json.dumps(asdict(sizing)), "minutes_before_tip": minutes_before_tip,
+                **{f"pred_{k}": v for k, v in res["overall"].items()}}
+        venues = [k for k in res if k.startswith("bets_")] or [None]
+        for v in venues:
+            rows.append({**base, "price_source": v.removeprefix("bets_") if v else None,
+                         **({f"bet_{k}": x for k, x in res[v].items()} if v else {})})
+    pd.DataFrame(rows).to_csv(ledger, mode="a", header=not ledger.exists(), index=False)
