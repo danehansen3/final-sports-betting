@@ -61,31 +61,35 @@ def fill_espn_scoreboards(p: Pipeline, years: Iterable[int]) -> None:
         _progress(f"scoreboard {year}", dates, lambda d: p.process(espn.scoreboard(d)), p)
 
 
-def fill_espn_games(p: Pipeline, years: Iterable[int]) -> None:
+def fill_espn_games(p: Pipeline, years: Iterable[int], refresh_days: int = 0) -> None:
     """Box scores + lines for every completed game in `years` that doesn't have them yet.
-    Shared by the historical backfill and the daily job, so both produce identical rows."""
+    Shared by the historical backfill and the daily job, so both produce identical rows.
+    `refresh_days` re-fetches games that finished recently, picking up official stat corrections
+    so live-era rows end up as final as backfilled ones."""
     espn = EspnClient(p, SPORT, LEAGUE)
     years = list(years)
     # completed games only: ESPN marks postponed/canceled games state='post' with a 0-0 score
     season_filter = "s.year = ANY(:years) AND s.season_type = ANY(:types) AND g.status_name = 'STATUS_FINAL'"
+    recent = "g.scheduled_at > now() - make_interval(days => :refresh_days)"
+    params = {"years": years, "types": list(GAME_SEASON_TYPES), "refresh_days": refresh_days}
     summaries = _query(f"""
         SELECT x.external_key FROM game.game g
         JOIN ref.season s ON s.id = g.season_id
         JOIN ref.external_id x ON x.entity_type='game' AND x.source='espn' AND x.entity_id=g.id
-        WHERE {season_filter}
-          AND NOT EXISTS (SELECT 1 FROM game.team_box b WHERE b.game_id=g.id AND b.source='espn')
+        WHERE {season_filter} AND ({recent} OR (
+              NOT EXISTS (SELECT 1 FROM game.team_box b WHERE b.game_id=g.id AND b.source='espn')
           AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='espn' AND f.endpoint='summary'
-                          AND f.parse_status='ok' AND f.ctx->>'event_id'=x.external_key)
-        ORDER BY g.scheduled_at""", years=years, types=list(GAME_SEASON_TYPES))
+                          AND f.parse_status='ok' AND f.ctx->>'event_id'=x.external_key)))
+        ORDER BY g.scheduled_at""", **params)
     odds = _query(f"""
         SELECT x.external_key FROM game.game g
         JOIN ref.season s ON s.id = g.season_id
         JOIN ref.external_id x ON x.entity_type='game' AND x.source='espn' AND x.entity_id=g.id
-        WHERE {season_filter}
-          AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='espn' AND f.endpoint='odds_history'
+        WHERE {season_filter} AND ({recent} OR
+              NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='espn' AND f.endpoint='odds_history'
                           AND f.status IN (200, 404) AND f.parse_status <> 'error'
-                          AND f.ctx->>'event_id'=x.external_key)
-        ORDER BY g.scheduled_at""", years=years, types=list(GAME_SEASON_TYPES))
+                          AND f.ctx->>'event_id'=x.external_key))
+        ORDER BY g.scheduled_at""", **params)
     log.info("summaries to fetch: %d, odds to fetch: %d", len(summaries), len(odds))
 
     def process_optional(fetched):

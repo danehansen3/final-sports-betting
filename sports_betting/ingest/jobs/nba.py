@@ -56,7 +56,7 @@ def run_daily(p: Pipeline, days_back: int = 2, days_ahead: int = 7) -> None:
         # Same fill functions as the historical backfill, limited to the current season, so live and
         # historical rows are produced by identical code.
         season = current_season_year(today)
-        backfill.fill_espn_games(p, [season])
+        backfill.fill_espn_games(p, [season], refresh_days=3)
         backfill.fill_nba_stats(p, [season], "TP")
         backfill.fill_kalshi_markets(p, historical_modes=(False,))
         backfill.fill_kalshi_candles(p)
