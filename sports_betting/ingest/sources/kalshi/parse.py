@@ -1,7 +1,7 @@
 """Pure parsers for Kalshi's public market-data API (trade-api/v2)."""
 
 import re
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -68,6 +68,9 @@ def market_row(m: dict, series_ticker: str, market_kind: str, seen_at: datetime)
             "occurrence_datetime": m.get("occurrence_datetime"),
             "expected_expiration_time": m.get("expected_expiration_time"),
             "no_sub_title": m.get("no_sub_title"),
+            "settlement_value": m.get("settlement_value_dollars"),
+            "settlement_ts": m.get("settlement_ts"),
+            "expiration_value": m.get("expiration_value") or None,
         },
         "first_seen_at": seen_at,
         "updated_at": seen_at,
@@ -87,4 +90,20 @@ def quote_row(m: dict) -> dict:
         "volume": dec(m.get("volume_fp")),
         "volume_24h": dec(m.get("volume_24h_fp")),
         "open_interest": dec(m.get("open_interest_fp")),
+    }
+
+
+def candle_row(c: dict) -> dict:
+    price, bid, ask = c.get("price") or {}, c.get("yes_bid") or {}, c.get("yes_ask") or {}
+    return {
+        "period_end": datetime.fromtimestamp(c["end_period_ts"], UTC),
+        "price_open": dec(price.get("open")),
+        "price_high": dec(price.get("high")),
+        "price_low": dec(price.get("low")),
+        "price_close": dec(price.get("close")),
+        "price_mean": dec(price.get("mean")),
+        "yes_bid_close": dec(bid.get("close")),
+        "yes_ask_close": dec(ask.get("close")),
+        "volume": dec(c.get("volume")),
+        "open_interest": dec(c.get("open_interest")),
     }

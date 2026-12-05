@@ -2,6 +2,7 @@
 
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -64,6 +65,7 @@ class Pipeline:
     store: RawStore
     sessions: sessionmaker[Session]
     stats: dict[str, Any] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def fetch(
         self,
@@ -79,31 +81,47 @@ class Pipeline:
         t0 = time.monotonic()
         resp = self.http.get(url, params=query)
         elapsed_ms = int((time.monotonic() - t0) * 1000)
-        body = resp.content
+        fetched = self.record(source, endpoint, str(resp.request.url), query, ctx, resp.status_code,
+                              resp.content, fetched_at, elapsed_ms)
+        if resp.status_code != 200 and resp.status_code not in ok_statuses:
+            raise FetchError(url, resp.status_code)
+        return fetched
+
+    def record(
+        self,
+        source: str,
+        endpoint: str,
+        url: str,
+        query: dict | None,
+        ctx: dict | None,
+        status: int,
+        body: bytes,
+        fetched_at: datetime,
+        elapsed_ms: int,
+    ) -> Fetched | None:
+        """Archive + log a response. Also used for payloads fetched by third-party clients (nba_api)."""
         path, digest = self.store.write(source, endpoint, fetched_at, body) if body else (None, None)
         with session_scope(self.sessions) as s:
             row = FetchLog(
                 source=source,
                 endpoint=endpoint,
-                url=str(resp.request.url),
+                url=url,
                 query=query or {},
                 ctx=ctx or {},
-                status=resp.status_code,
+                status=status,
                 fetched_at=fetched_at,
                 elapsed_ms=elapsed_ms,
                 n_bytes=len(body),
                 content_hash=digest,
                 storage_path=path,
-                parse_status="pending" if resp.status_code == 200 else "none",
+                parse_status="pending" if status == 200 else "none",
             )
             s.add(row)
             s.flush()
             fetch_id = row.id
-        self._count(f"http_{resp.status_code}")
-        if resp.status_code != 200:
-            if resp.status_code in ok_statuses:
-                return None
-            raise FetchError(url, resp.status_code)
+        self._count(f"http_{status}")
+        if status != 200:
+            return None
         return Fetched(fetch_id, source, endpoint, fetched_at, ctx or {}, json.loads(body))
 
     def process(self, fetched: Fetched) -> dict[str, Any]:
@@ -175,4 +193,5 @@ class Pipeline:
         return n
 
     def _count(self, key: str, n: int = 1) -> None:
-        self.stats[key] = self.stats.get(key, 0) + n
+        with self._lock:
+            self.stats[key] = self.stats.get(key, 0) + n

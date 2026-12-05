@@ -16,6 +16,8 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -148,3 +150,27 @@ class ExchangeQuoteSnapshot(Base):
     volume: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
     volume_24h: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
     open_interest: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+
+
+class ExchangeCandle(Base):
+    """Exchange price history (e.g. Kalshi hourly candlesticks); period_end is when the bar closed."""
+
+    __tablename__ = "exchange_candle"
+    __table_args__ = (
+        PrimaryKeyConstraint("market_id", "interval_min", "period_end"),
+        {"schema": "snap"},
+    )
+
+    market_id: Mapped[int] = mapped_column(ForeignKey("snap.exchange_market.id"))
+    interval_min: Mapped[int] = mapped_column(SmallInteger)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    price_open: Mapped[Decimal | None] = mapped_column(Numeric(6, 4))
+    price_high: Mapped[Decimal | None] = mapped_column(Numeric(6, 4))
+    price_low: Mapped[Decimal | None] = mapped_column(Numeric(6, 4))
+    price_close: Mapped[Decimal | None] = mapped_column(Numeric(6, 4))
+    price_mean: Mapped[Decimal | None] = mapped_column(Numeric(6, 4))
+    yes_bid_close: Mapped[Decimal | None] = mapped_column(Numeric(6, 4))
+    yes_ask_close: Mapped[Decimal | None] = mapped_column(Numeric(6, 4))
+    volume: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    open_interest: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    fetch_id: Mapped[int | None] = mapped_column(ForeignKey("raw.fetch_log.id"))

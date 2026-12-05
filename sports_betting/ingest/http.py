@@ -35,12 +35,15 @@ class HttpClient:
         self.max_attempts = max_attempts
 
     def _throttle(self, host: str) -> None:
+        """Reserve this host's next request slot, then sleep until it (outside the lock, so other
+        hosts aren't blocked)."""
         interval = self._intervals.get(host, self._default_interval)
         with self._lock:
-            wait = self._last.get(host, 0.0) + interval - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            self._last[host] = time.monotonic()
+            slot = max(time.monotonic(), self._last.get(host, 0.0) + interval)
+            self._last[host] = slot
+        wait = slot - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
 
     def get(self, url: str, params: dict | None = None) -> httpx.Response:
         host = urlparse(url).netloc

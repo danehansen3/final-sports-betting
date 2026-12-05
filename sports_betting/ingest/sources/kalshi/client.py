@@ -29,3 +29,30 @@ class KalshiClient:
     def markets(self, tickers: list[str]) -> Fetched:
         return self.p.fetch(self.source, "markets", f"{self.base}/markets",
                             {"tickers": ",".join(tickers), "limit": len(tickers)}, self._ctx)
+
+    def settled_markets(self, series_ticker: str, market_kind: str, historical: bool) -> Iterator[Fetched]:
+        """Settled markets of a series. Kalshi moves older markets to /historical/markets."""
+        url = f"{self.base}/historical/markets" if historical else f"{self.base}/markets"
+        cursor = None
+        while True:
+            query = {"series_ticker": series_ticker, "limit": 1000}
+            if not historical:
+                query["status"] = "settled"
+            if cursor:
+                query["cursor"] = cursor
+            f = self.p.fetch(self.source, "markets_history", url, query,
+                             {**self._ctx, "series_ticker": series_ticker, "market_kind": market_kind,
+                              "historical": historical})
+            yield f
+            cursor = f.data.get("cursor")
+            if not cursor or not f.data.get("markets"):
+                return
+
+    def candles(self, market_id: int, ticker: str, series_ticker: str, historical: bool,
+                start_ts: int, end_ts: int, interval_min: int = 60) -> Fetched | None:
+        path = (f"historical/markets/{ticker}/candlesticks" if historical
+                else f"series/{series_ticker}/markets/{ticker}/candlesticks")
+        return self.p.fetch(self.source, "candles", f"{self.base}/{path}",
+                            {"start_ts": start_ts, "end_ts": end_ts, "period_interval": interval_min},
+                            {**self._ctx, "market_id": market_id, "ticker": ticker, "interval_min": interval_min},
+                            ok_statuses=frozenset({200, 404}))

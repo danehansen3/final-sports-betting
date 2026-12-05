@@ -38,6 +38,27 @@ def cmd_replay(args) -> None:
     print(f"replayed {n} fetches: {p.stats}")
 
 
+def cmd_backfill(args) -> None:
+    from sports_betting.ingest.jobs import backfill
+    from sports_betting.ingest.jobs.common import build_pipeline
+
+    years = range(args.from_year, args.to_year + 1)
+    p = build_pipeline()
+    if args.target == "espn":
+        backfill.backfill_espn(p, years)
+    elif args.target == "nba-stats":
+        backfill.backfill_nba_stats(p, years, args.kinds)
+    else:
+        backfill.backfill_kalshi(p)
+    print(p.stats)
+
+
+def cmd_qc(_args) -> None:
+    from sports_betting.ingest.qc import print_qc
+
+    print_qc()
+
+
 def cmd_status(_args) -> None:
     from sports_betting.ingest.status import print_status
 
@@ -60,6 +81,13 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--endpoint", required=True)
     r.add_argument("--all", action="store_true", help="replay all, not just pending/failed")
     r.set_defaults(fn=cmd_replay)
+    b = sub.add_parser("backfill", help="historical backfill (resumable)")
+    b.add_argument("target", choices=["espn", "nba-stats", "kalshi"])
+    b.add_argument("--from", dest="from_year", type=int, default=2009, help="ESPN season year (2009 = 2008-09)")
+    b.add_argument("--to", dest="to_year", type=int, default=2027)
+    b.add_argument("--kinds", default="TP", help="nba-stats: T=team logs, P=player logs")
+    b.set_defaults(fn=cmd_backfill)
+    sub.add_parser("qc", help="data quality report (Phase 5)").set_defaults(fn=cmd_qc)
     sub.add_parser("status", help="recent jobs and today's coverage").set_defaults(fn=cmd_status)
 
     args = ap.parse_args(argv)

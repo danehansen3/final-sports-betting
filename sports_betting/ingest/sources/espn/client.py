@@ -42,6 +42,11 @@ class EspnClient:
         return self.p.fetch(self.source, "odds", self._core_event(event_id), {"limit": 100},
                             {**self._ctx, "event_id": event_id}, ok_statuses=frozenset({200, 404}))
 
+    def odds_history(self, event_id: str) -> Fetched | None:
+        """Same endpoint as odds(), loaded into game.book_line instead of snapshots (finished games)."""
+        return self.p.fetch(self.source, "odds_history", self._core_event(event_id), {"limit": 100},
+                            {**self._ctx, "event_id": event_id}, ok_statuses=frozenset({200, 404}))
+
     def prop_bets(self, event_id: str, provider_id: int = 100) -> Fetched | None:
         """404 means no props posted (yet, or anymore: ESPN drops them after the game)."""
         return self.p.fetch(self.source, "prop_bets", self._core_event(event_id, f"/{provider_id}/propBets"),

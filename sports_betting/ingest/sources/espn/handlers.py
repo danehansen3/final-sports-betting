@@ -3,8 +3,16 @@
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from sports_betting.db.models import BookOddsSnapshot, Game, InjurySnapshot, PropSnapshot
-from sports_betting.db.repo import append_if_changed
+from sports_betting.db.models import (
+    BookLine,
+    BookOddsSnapshot,
+    Game,
+    InjurySnapshot,
+    PlayerBox,
+    PropSnapshot,
+    TeamBox,
+)
+from sports_betting.db.repo import append_if_changed, upsert
 from sports_betting.ingest.pipeline import Fetched, handler
 from sports_betting.ingest.resolve import entities
 from sports_betting.ingest.resolve.ids import league_id, link, lookup
@@ -150,3 +158,50 @@ def resolve_prop_players(s: Session) -> int:
                 .values(player_id=pid)
             ).rowcount
     return n
+
+
+_BOX_STATS = ("pts", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "oreb", "dreb", "reb", "ast", "stl", "blk", "tov", "pf")
+
+
+@handler("espn", "summary")
+def load_summary(s: Session, f: Fetched) -> dict:
+    lid = _league(s, f)
+    gid = _game_for_event(s, f)
+    box = parse.parse_summary_box(f.data)
+    teams = {}
+    team_rows = []
+    for t in box["teams"]:
+        tid = lookup(s, "team", "espn", t["espn_team_id"])
+        if tid is None:
+            continue
+        teams[t["espn_team_id"]] = tid
+        team_rows.append({"game_id": gid, "team_id": tid, "source": "espn", "is_home": t["is_home"],
+                          "extra": t["extra"], "fetch_id": f.fetch_id, **{k: t[k] for k in _BOX_STATS}})
+    player_rows = []
+    for p in box["players"]:
+        tid = teams.get(p["espn_team_id"]) or lookup(s, "team", "espn", p["espn_team_id"])
+        if tid is None or not p["full_name"]:
+            continue
+        pid = entities.ensure_player(s, lid, "espn", p["espn_athlete_id"], p["full_name"], tid)
+        player_rows.append({
+            "game_id": gid, "player_id": pid, "source": "espn", "team_id": tid, "starter": p["starter"],
+            "did_not_play": p["did_not_play"], "dnp_reason": p["dnp_reason"], "minutes": p["minutes"],
+            "plus_minus": p.get("plus_minus"), "fetch_id": f.fetch_id, **{k: p.get(k) for k in _BOX_STATS},
+        })
+    upsert(s, TeamBox, team_rows, ["game_id", "team_id", "source"],
+           [c for c in team_rows[0] if c not in ("game_id", "team_id", "source")] if team_rows else None)
+    # a player listed twice (rare ESPN glitch) would break the multi-row upsert
+    player_rows = list({r["player_id"]: r for r in player_rows}.values())
+    upsert(s, PlayerBox, player_rows, ["game_id", "player_id", "source"],
+           [c for c in player_rows[0] if c not in ("game_id", "player_id", "source")] if player_rows else None)
+    return {"team_rows": len(team_rows), "player_rows": len(player_rows)}
+
+
+@handler("espn", "odds_history")
+def load_odds_history(s: Session, f: Fetched) -> dict:
+    gid = _game_for_event(s, f)
+    rows = {(r["book"], r["phase"], r["market"], r["selection"]): {"game_id": gid, "fetch_id": f.fetch_id, **r}
+            for r in parse.parse_odds_history(f.data)}
+    upsert(s, BookLine, list(rows.values()), ["game_id", "book", "phase", "market", "selection"],
+           ["line", "price_american", "fetch_id"])
+    return {"lines": len(rows), "books": len({k[0] for k in rows})}

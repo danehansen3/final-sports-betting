@@ -242,3 +242,113 @@ def parse_prop_bets(data: dict) -> list[dict]:
                 }
             )
     return rows
+
+
+# --- game summary (box scores) ---------------------------------------------------------------------
+
+_TEAM_STATS = {
+    "totalRebounds": "reb",
+    "offensiveRebounds": "oreb",
+    "defensiveRebounds": "dreb",
+    "assists": "ast",
+    "steals": "stl",
+    "blocks": "blk",
+    "fouls": "pf",
+}
+_TEAM_PAIRS = {
+    "fieldGoalsMade-fieldGoalsAttempted": ("fgm", "fga"),
+    "threePointFieldGoalsMade-threePointFieldGoalsAttempted": ("fg3m", "fg3a"),
+    "freeThrowsMade-freeThrowsAttempted": ("ftm", "fta"),
+}
+_TEAM_EXTRA = ("fastBreakPoints", "pointsInPaint", "turnoverPoints", "largestLead", "teamTurnovers",
+               "technicalFouls", "flagrantFouls", "leadChanges", "leadPercentage")
+_PLAYER_KEYS = {
+    "points": "pts",
+    "rebounds": "reb",
+    "assists": "ast",
+    "turnovers": "tov",
+    "steals": "stl",
+    "blocks": "blk",
+    "offensiveRebounds": "oreb",
+    "defensiveRebounds": "dreb",
+    "fouls": "pf",
+    "plusMinus": "plus_minus",
+}
+
+
+def _made_att(v: str | None) -> tuple[int | None, int | None]:
+    try:
+        m, a = str(v).split("-", 1)
+        return int(m), int(a)
+    except (ValueError, AttributeError):
+        return None, None
+
+
+def parse_summary_box(data: dict) -> dict:
+    """Team and player box scores from a game summary. Returns {"teams": [...], "players": [...]}."""
+    box = data.get("boxscore") or {}
+    comp = (data.get("header") or {}).get("competitions", [{}])[0]
+    scores = {c["team"]["id"]: (c.get("homeAway"), _int(c.get("score"))) for c in comp.get("competitors", [])}
+
+    teams = []
+    for t in box.get("teams", []):
+        tid = t["team"]["id"]
+        stats = {s["name"]: s.get("displayValue") for s in t.get("statistics", [])}
+        if not stats:
+            continue
+        row = {"espn_team_id": tid, "is_home": scores.get(tid, (t.get("homeAway"),))[0] == "home",
+               "pts": scores.get(tid, (None, None))[1]}
+        for name, col in _TEAM_STATS.items():
+            row[col] = _int(stats.get(name))
+        for name, (made, att) in _TEAM_PAIRS.items():
+            row[made], row[att] = _made_att(stats.get(name))
+        row["tov"] = _int(stats.get("totalTurnovers")) if "totalTurnovers" in stats else _int(stats.get("turnovers"))
+        row["extra"] = {k: stats[k] for k in _TEAM_EXTRA if k in stats}
+        # ESPN's totalRebounds includes team rebounds; reb = player rebounds (matches stats.nba.com)
+        if row["oreb"] is not None and row["dreb"] is not None:
+            row["extra"]["totalRebounds"] = stats.get("totalRebounds")
+            row["reb"] = row["oreb"] + row["dreb"]
+        teams.append(row)
+
+    players = []
+    for p in box.get("players", []):
+        tid = p["team"]["id"]
+        for block in p.get("statistics", [])[:1]:
+            keys = block.get("keys") or []
+            for a in block.get("athletes", []):
+                ath = a.get("athlete") or {}
+                if not ath.get("id"):
+                    continue
+                vals = dict(zip(keys, a.get("stats") or [], strict=False))
+                # older games flag DNPs only through "--" minutes with all-zero stats (didNotPlay False)
+                dnp = bool(a.get("didNotPlay")) or not vals or (
+                    _int(vals.get("minutes")) is None
+                    and not any(str(v).strip("0-+") for k, v in vals.items() if k not in ("minutes", "plusMinus")))
+                row = {"espn_athlete_id": ath["id"], "full_name": ath.get("displayName"), "espn_team_id": tid,
+                       "starter": a.get("starter"), "did_not_play": dnp, "dnp_reason": a.get("reason"),
+                       "minutes": None}
+                if not dnp:
+                    row["minutes"] = _int(vals.get("minutes"))
+                    for k, col in _PLAYER_KEYS.items():
+                        row[col] = _int(str(vals.get(k, "")).replace("+", ""))
+                    for name, (made, att) in _TEAM_PAIRS.items():
+                        row[made], row[att] = _made_att(vals.get(name))
+                players.append(row)
+    return {"teams": teams, "players": players}
+
+
+def parse_odds_history(data: dict) -> list[dict]:
+    """Finished-game lines for game.book_line: open/close kept, 'current' (or phase-less
+    top-level numbers) stored as 'last'."""
+    return [{**r, "phase": "last" if r["phase"] == "current" else r["phase"]} for r in parse_odds(data)]
+
+
+def parse_calendar(data: dict) -> list[date]:
+    """Game dates of the season, from any scoreboard response's league calendar."""
+    leagues = data.get("leagues") or [{}]
+    out = []
+    for entry in leagues[0].get("calendar", []):
+        value = entry if isinstance(entry, str) else entry.get("startDate", "")
+        if value:
+            out.append(date.fromisoformat(value[:10]))
+    return sorted(set(out))

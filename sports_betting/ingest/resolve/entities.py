@@ -88,3 +88,13 @@ def upcoming_games(session: Session, league_id: int, now: datetime, until: datet
             .order_by(Game.scheduled_at)
         )
     )
+
+
+def ensure_player(session: Session, league_id: int, source: str, key: str | int, full_name: str,
+                  team_id: int | None) -> int:
+    """Find a player by external key or create one. Unlike upsert_player, never modifies an existing
+    player, so loading old box scores can't overwrite a player's current team."""
+    pid = lookup(session, "player", source, key)
+    if pid is not None:
+        return pid
+    return upsert_player(session, league_id, source, key, full_name, team_id=team_id)

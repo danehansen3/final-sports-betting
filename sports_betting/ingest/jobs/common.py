@@ -15,6 +15,7 @@ from sports_betting.ingest.pipeline import Pipeline
 # Importing registers the handlers.
 from sports_betting.ingest.sources.espn import handlers as _espn  # noqa: F401
 from sports_betting.ingest.sources.kalshi import handlers as _kalshi  # noqa: F401
+from sports_betting.ingest.sources.nba_stats import handlers as _nba_stats  # noqa: F401
 
 log = logging.getLogger(__name__)
 

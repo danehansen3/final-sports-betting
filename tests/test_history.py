@@ -1,0 +1,97 @@
+"""Phase 3-4 loaders: box scores (ESPN + stats.nba.com), historical lines, Kalshi history."""
+
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from sports_betting.db.models import BookLine, ExchangeCandle, ExchangeMarket, PlayerBox, TeamBox
+from sports_betting.ingest.resolve.ids import lookup
+from sports_betting.ingest.resolve.nba import seed_nba
+from sports_betting.ingest.sources.espn import handlers as espn
+from sports_betting.ingest.sources.espn import parse as espn_parse
+from sports_betting.ingest.sources.kalshi import handlers as kalshi
+from sports_betting.ingest.sources.nba_stats import handlers as nba
+from tests.conftest import load_fixture
+
+NBA = {"sport": "basketball", "league": "nba"}
+T0 = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+STATS = ("pts", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "oreb", "dreb", "reb", "ast", "stl", "blk", "tov", "pf")
+
+
+def test_parse_summary_2009_and_2025():
+    old = espn_parse.parse_summary_box(load_fixture("espn_summary_290115017.json"))
+    assert {t["is_home"] for t in old["teams"]} == {True, False}
+    nj = next(t for t in old["teams"] if t["is_home"])
+    assert nj["pts"] == 99 and nj["fgm"] is not None
+    new = espn_parse.parse_summary_box(load_fixture("espn_summary_401809238.json"))
+    dnp = [p for p in new["players"] if p["did_not_play"]]
+    assert dnp and dnp[0]["dnp_reason"] and dnp[0]["minutes"] is None
+    played = [p for p in new["players"] if not p["did_not_play"]]
+    for team in new["teams"]:
+        assert team["pts"] == sum(p["pts"] for p in played if p["espn_team_id"] == team["espn_team_id"])
+
+
+def test_parse_calendar():
+    dates = espn_parse.parse_calendar(load_fixture("espn_scoreboard_20090115.json"))
+    assert dates[0].isoformat() == "2008-10-05" and len(dates) > 200
+
+
+def test_odds_history_2016_has_pinnacle(session, make_fetched):
+    seed_nba(session)
+    espn.load_scoreboard(session, make_fetched("espn", "scoreboard", load_fixture("espn_scoreboard_20160115.json"), NBA, T0))
+    r = espn.load_odds_history(session, make_fetched("espn", "odds_history", load_fixture("espn_odds_400828480_2016.json"),
+                                                     {**NBA, "event_id": "400828480"}, T0))
+    assert r["books"] >= 5
+    books = set(session.scalars(select(BookLine.book)))
+    assert "PinnacleSports.com" in books
+    ml = session.scalars(select(BookLine).where(BookLine.book == "PinnacleSports.com", BookLine.market == "ml")).all()
+    assert {m.selection for m in ml} == {"home", "away"} and all(m.phase == "last" for m in ml)
+
+
+def test_espn_and_nba_stats_boxes_agree(session, make_fetched):
+    seed_nba(session)
+    espn.load_scoreboard(session, make_fetched("espn", "scoreboard", load_fixture("espn_scoreboard_20090115.json"), NBA, T0))
+    espn.load_summary(session, make_fetched("espn", "summary", load_fixture("espn_summary_290115017.json"),
+                                            {**NBA, "event_id": "290115017"}, T0))
+    t = nba.load_team_game_log(session, make_fetched("nba_stats", "team_game_log",
+                                                     load_fixture("nba_stats_team_log_20090115.json"), NBA, T0))
+    assert t["unmatched_games"] == 0 and t["team_rows"] == 6
+    p = nba.load_player_game_log(session, make_fetched("nba_stats", "player_game_log",
+                                                       load_fixture("nba_stats_player_log_20090115.json"), NBA, T0))
+    assert p["unmatched_game_rows"] == 0
+
+    gid = lookup(session, "game", "espn", "290115017")
+    boxes = {(b.team_id, b.source): b for b in session.scalars(select(TeamBox).where(TeamBox.game_id == gid))}
+    for team_id in {k[0] for k in boxes}:
+        e, n = boxes[(team_id, "espn")], boxes[(team_id, "nba_stats")]
+        assert e.is_home == n.is_home
+        assert {c: getattr(e, c) for c in STATS} == {c: getattr(n, c) for c in STATS}
+
+    # every nba_stats player in the ESPN-loaded game matched an ESPN player (no duplicates created)
+    sources = {}
+    for b in session.scalars(select(PlayerBox).where(PlayerBox.game_id == gid, PlayerBox.did_not_play.is_(False))):
+        sources.setdefault(b.player_id, set()).add(b.source)
+    assert all(v == {"espn", "nba_stats"} for v in sources.values())
+    assert p["matched_game_roster"] == len(sources)
+
+
+def test_kalshi_history_and_candles(session, make_fetched):
+    seed_nba(session)
+    espn.load_scoreboard(session, make_fetched("espn", "scoreboard", load_fixture("espn_scoreboard_20261205.json"), NBA, T0))
+    ev = load_fixture("kalshi_events_KXNBAGAME.json")["events"][0]
+    markets = [{**m, "status": "finalized", "result": "yes" if i == 0 else "no"} for i, m in enumerate(ev["markets"])]
+    r = kalshi.load_markets_history(session, make_fetched(
+        "kalshi", "markets_history", {"markets": markets, "cursor": ""},
+        {**NBA, "series_ticker": "KXNBAGAME", "market_kind": "game_winner", "historical": True}, T0))
+    assert r == {"markets": 2, "unmatched_game_events": 0}
+    m = session.scalars(select(ExchangeMarket).where(ExchangeMarket.result == "yes")).one()
+    assert m.game_id and m.team_id and m.extra["historical"] is True
+
+    candle = {"end_period_ts": 1791082800, "open_interest": "10.5", "volume": "3",
+              "price": {"open": "0.55", "high": "0.6", "low": "0.5", "close": "0.58", "mean": "0.56"},
+              "yes_bid": {"close": "0.57"}, "yes_ask": {"close": "0.59"}}
+    kalshi.load_candles(session, make_fetched("kalshi", "candles", {"candlesticks": [candle], "ticker": m.ticker},
+                                              {**NBA, "market_id": m.id, "interval_min": 60}, T0))
+    c = session.scalars(select(ExchangeCandle)).one()
+    assert c.price_close == Decimal("0.58") and c.yes_ask_close == Decimal("0.59")

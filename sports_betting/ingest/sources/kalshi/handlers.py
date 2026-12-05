@@ -4,8 +4,8 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from sports_betting.db.models import ExchangeMarket, ExchangeQuoteSnapshot, ExternalId, Game
-from sports_betting.db.repo import append_if_changed
+from sports_betting.db.models import ExchangeCandle, ExchangeMarket, ExchangeQuoteSnapshot, ExternalId, Game
+from sports_betting.db.repo import append_if_changed, upsert
 from sports_betting.ingest.pipeline import Fetched, handler
 from sports_betting.ingest.resolve import entities
 from sports_betting.ingest.resolve.ids import league_id, link, lookup
@@ -130,3 +130,37 @@ def unsettled_tickers(s: Session, now: datetime) -> list[str]:
         .where(ExchangeMarket.venue == "kalshi", ExchangeMarket.result.is_(None))
         .where((Game.state == "post") | (ExchangeMarket.close_time < now))
     ))
+
+
+@handler("kalshi", "markets_history")
+def load_markets_history(s: Session, f: Fetched) -> dict:
+    """Settled markets (from /historical/markets or /markets?status=settled), linked to games."""
+    lid = league_id(s, f.ctx["sport"], f.ctx["league"])
+    series, kind = f.ctx["series_ticker"], f.ctx["market_kind"]
+    codes = _kalshi_codes(s)
+    games: dict[str, int | None] = {}
+    rows = []
+    for m in f.data.get("markets", []):
+        ev = m["event_ticker"]
+        if ev not in games:
+            games[ev] = _resolve_game(s, lid, ev, codes)
+        row = parse.market_row(m, series, kind, f.fetched_at)
+        row["extra"]["historical"] = bool(f.ctx.get("historical"))
+        row["game_id"] = games[ev]
+        row["team_id"] = _resolve_team(s, m, kind)
+        row["player_id"] = _resolve_player(s, lid, m, row["team_id"]) if kind.startswith("player_") else None
+        rows.append(row)
+    upsert_markets(s, rows)
+    return {"markets": len(rows), "unmatched_game_events": sum(g is None for g in games.values())}
+
+
+@handler("kalshi", "candles")
+def load_candles(s: Session, f: Fetched) -> dict:
+    market_id, interval = f.ctx["market_id"], f.ctx["interval_min"]
+    rows = {}
+    for c in f.data.get("candlesticks") or []:
+        r = parse.candle_row(c)
+        rows[r["period_end"]] = {"market_id": market_id, "interval_min": interval, "fetch_id": f.fetch_id, **r}
+    upsert(s, ExchangeCandle, list(rows.values()), ["market_id", "interval_min", "period_end"],
+           [c for c in next(iter(rows.values()), {}) if c not in ("market_id", "interval_min", "period_end")])
+    return {"candles": len(rows)}
