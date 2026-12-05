@@ -1,0 +1,34 @@
+[project]
+name = "sports-betting"
+version = "0.1.0"
+description = "Data ingest, modeling and execution for sports prediction markets"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.13",
+    "httpx>=0.27",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.3",
+    "sqlalchemy>=2.1",
+]
+
+[project.scripts]
+sb = "sports_betting.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["sports_betting"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+ignore = ["RUF012"]  # SQLAlchemy __table_args__ idiom
