@@ -75,3 +75,34 @@ def american_to_prob(american: pd.Series) -> pd.Series:
 def american_to_decimal(american: pd.Series) -> pd.Series:
     a = american.astype(float)
     return (1 + a / 100.0).where(a > 0, 1 + 100.0 / a.abs())
+
+
+def load_exchange_probs(engine: Engine, venue: str, minutes_before_tip: int = 60) -> pd.DataFrame:
+    """Home win probability implied by an exchange's game-winner markets, at the decision time:
+    finished games -> last hourly candle closing >= `minutes_before_tip` before tip;
+    upcoming games -> latest quote snapshot (live). Price = mid (Kalshi) or last price (Polymarket history),
+    normalized across the two teams so the vig/spread cancels."""
+    candles = pd.read_sql(text("""
+        SELECT m.game_id, m.team_id, g.home_team_id, g.scheduled_at, c.period_end,
+               CASE WHEN m.venue = 'kalshi' THEN (c.yes_bid_close + c.yes_ask_close) / 2 ELSE c.price_close END AS px
+        FROM snap.exchange_market m
+        JOIN snap.exchange_candle c ON c.market_id = m.id
+        JOIN game.game g ON g.id = m.game_id
+        WHERE m.venue = :venue AND m.market_kind = 'game_winner' AND g.state = 'post'
+          AND c.period_end <= g.scheduled_at - make_interval(mins => :mins)"""),
+        engine, params={"venue": venue, "mins": minutes_before_tip})
+    candles = candles.sort_values("period_end").groupby(["game_id", "team_id"]).tail(1)
+    quotes = pd.read_sql(text("""
+        SELECT DISTINCT ON (m.id) m.game_id, m.team_id, g.home_team_id, (q.yes_bid + q.yes_ask) / 2 AS px
+        FROM snap.exchange_market m
+        JOIN snap.exchange_quote_snapshot q ON q.market_id = m.id
+        JOIN game.game g ON g.id = m.game_id
+        WHERE m.venue = :venue AND m.market_kind = 'game_winner' AND g.state = 'pre'
+          AND q.yes_bid IS NOT NULL AND q.yes_ask IS NOT NULL
+        ORDER BY m.id, q.observed_at DESC"""), engine, params={"venue": venue})
+    both = pd.concat([candles[["game_id", "team_id", "home_team_id", "px"]], quotes], ignore_index=True)
+    both["px"] = both.px.astype(float)
+    home = both[both.team_id == both.home_team_id].groupby("game_id").px.last()
+    away = both[both.team_id != both.home_team_id].groupby("game_id").px.last()
+    p = (home / (home + away)).dropna()
+    return p[(p > 0) & (p < 1)].rename(f"{venue}_p_home").reset_index()

@@ -170,3 +170,53 @@ def test_availability_is_pregame_and_injuries_only_affect_live_games(league):
     assert b.missing_value == 0 and h.missing_value > 0 and h.avail_value < b.avail_value
     hist = players.availability_features(games, pbox, {star: 1.0})
     pd.testing.assert_frame_equal(full, hist)  # injury report never touches final games
+
+
+def test_market_logit_gradient_and_anchoring():
+    from scipy.optimize import approx_fprime
+
+    from sports_betting.models.linear import MarketLogit
+
+    rng = np.random.default_rng(3)
+    n = 400
+    market = rng.uniform(0.2, 0.8, n)
+    X = rng.normal(size=(n, 3))
+    y = (rng.uniform(size=n) < market).astype(float)
+
+    for anchored, gamma in ((True, 0.0), (False, 0.7)):
+        m = MarketLogit(anchored=anchored, gamma=gamma, l2=1.0)
+        Xs = m.scaler.fit_transform(m.imputer.fit_transform(X))
+        mc = market - market.mean()
+
+        def obj(theta, m=m, Xs=Xs, mc=mc):
+            from scipy.special import expit
+            p = np.clip(expit(m._z(Xs, market, theta)), 1e-6, 1 - 1e-6)
+            v = -np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)) + m.l2 * theta[:-1] @ theta[:-1] / n
+            if m.gamma:
+                pc = p - p.mean()
+                v += m.gamma * ((pc @ mc) / (n * (pc.std() + 1e-6) * (mc.std() + 1e-6))) ** 2
+            return v
+
+        # reuse the fitted objective's analytic gradient via a tiny fit at a fixed point
+        theta0 = rng.normal(scale=0.3, size=4)
+        num = approx_fprime(theta0, obj, 1e-6)
+        m.fit(X, y, market)  # sanity: optimizer converges
+        captured = {}
+
+        import sports_betting.models.linear as lin
+        real_minimize = lin.minimize
+
+        def spy(fun, x0, **kw):
+            captured["grad"] = fun(theta0)[1]
+            return real_minimize(fun, x0, **kw)
+
+        lin.minimize = spy
+        try:
+            m.fit(X, y, market)
+        finally:
+            lin.minimize = real_minimize
+        np.testing.assert_allclose(captured["grad"], num, rtol=1e-3, atol=1e-5)
+
+    # with pure-noise features, the anchored model stays close to the market
+    a = MarketLogit(anchored=True, l2=50.0).fit(X, y, market)
+    assert np.abs(a.predict(X, market) - market).mean() < 0.04  # intercept absorbs sample noise

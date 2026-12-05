@@ -12,6 +12,8 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+from sports_betting.models.linear import MarketLogit
+
 P_CLIP = (0.01, 0.99)
 MAX_MISSING = 0.5  # drop a feature if more than this share of training rows lack it
 
@@ -19,7 +21,7 @@ MAX_MISSING = 0.5  # drop a feature if more than this share of training rows lac
 @dataclass
 class ModelSpec:
     name: str
-    kind: str  # elo | market | logreg | hgb
+    kind: str  # elo | market | logreg | hgb | anchored | decorr
     features: list[str] | None = None  # None -> the frame's default feature list
     params: dict = field(default_factory=dict)
 
@@ -33,6 +35,13 @@ class FittedModel:
             p = df["elo_p_home"].to_numpy(dtype=float)
         elif self.spec.kind == "market":
             p = df["market_p_home"].to_numpy(dtype=float)
+        elif self.spec.kind in ("anchored", "decorr"):
+            # needs the market prior; games without one get NaN (scored/bet only where a market exists)
+            m = df["market_p_home"].to_numpy(dtype=float)
+            p = np.full(len(df), np.nan)
+            ok = ~np.isnan(m)
+            if ok.any():
+                p[ok] = self.estimator.predict(df.loc[ok, self.features].to_numpy(dtype=float), m[ok])
         else:
             p = self.estimator.predict_proba(df[self.features].to_numpy(dtype=float))[:, 1]
             if self.calibrator is not None:
@@ -49,6 +58,14 @@ def usable_features(train: pd.DataFrame, candidates: list[str]) -> list[str]:
 def fit(spec: ModelSpec, train: pd.DataFrame, default_features: list[str]) -> FittedModel:
     if spec.kind in ("elo", "market"):
         return FittedModel(spec, [])
+    if spec.kind in ("anchored", "decorr"):
+        train = train[train["market_p_home"].notna()]
+        feats = usable_features(train, [c for c in (spec.features or default_features) if c != "market_p_home"])
+        est = MarketLogit(anchored=spec.kind == "anchored", gamma=spec.params.get("gamma", 0.0),
+                          l2=spec.params.get("l2", 50.0))
+        est.fit(train[feats].to_numpy(dtype=float), train["y"].to_numpy(dtype=float),
+                train["market_p_home"].to_numpy(dtype=float))
+        return FittedModel(spec, feats, est)
     feats = usable_features(train, spec.features or default_features)
     X, y = train[feats].to_numpy(dtype=float), train["y"].to_numpy(dtype=float)
     if spec.kind == "logreg":
@@ -75,4 +92,6 @@ DEFAULT_SPECS = {
     "market": ModelSpec("market", "market"),
     "logreg": ModelSpec("logreg", "logreg"),
     "hgb": ModelSpec("hgb", "hgb"),
+    "anchored": ModelSpec("anchored", "anchored", params={"l2": 50.0}),
+    "decorr": ModelSpec("decorr", "decorr", params={"gamma": 0.5, "l2": 1.0}),
 }

@@ -46,7 +46,8 @@ def walk_forward(ff: FeatureFrame, spec: ModelSpec, cfg: WalkForwardConfig | Non
                            .assign(p_home=model.predict(window), model=spec.name, trained_through=t,
                                    n_features=len(model.features)))
         t = t_next
-    return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+    preds = pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+    return preds.dropna(subset=["p_home"]) if not preds.empty else preds
 
 
 def score(preds: pd.DataFrame, by: str | None = "season") -> pd.DataFrame:

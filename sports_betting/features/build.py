@@ -47,10 +47,16 @@ def build_from_frames(games: pd.DataFrame, boxes: pd.DataFrame, market: pd.DataF
     })
     g = pd.concat([g, pd.DataFrame(derived, index=g.index)], axis=1)
 
+    # Market prior at decision time: exchange consensus (Polymarket) where it exists, else the sportsbook
+    # close. Kalshi is kept separately and never used as its own benchmark.
+    g = g.assign(market_p_home=float("nan"), market_book=None, polymarket_p_home=float("nan"),
+                 kalshi_p_home=float("nan"))
     if market is not None and not market.empty:
-        g = g.merge(market, on="game_id", how="left")
-    else:
-        g = g.assign(market_p_home=float("nan"), market_book=None)
+        g = g.drop(columns=[c for c in market.columns if c != "game_id" and c in g]).merge(market, on="game_id", how="left")
+        book = g.pop("book_p_home") if "book_p_home" in g else pd.Series(float("nan"), index=g.index)
+        g["market_p_home"] = g["polymarket_p_home"].fillna(book)
+        g["market_source"] = g["polymarket_p_home"].notna().map({True: "polymarket", False: "book"}).where(
+            g["market_p_home"].notna())
 
     extra_cols: list[str] = []
     if pbox is not None and not pbox.empty:
@@ -79,7 +85,11 @@ def build_features(engine: Engine, as_of: datetime | None = None,
     if as_of is not None:
         games, boxes = hide_after(games, boxes, as_of)
         pbox = pbox[pbox.game_id.isin(boxes.game_id)]
-    market = data.load_market_probs(engine) if with_market else None
+    market = None
+    if with_market:
+        market = data.load_market_probs(engine).rename(columns={"market_p_home": "book_p_home"})
+        for venue in ("polymarket", "kalshi"):
+            market = market.merge(data.load_exchange_probs(engine, venue), on="game_id", how="outer")
     out_prob = players.load_injury_status(engine)  # only affects games that aren't final (live)
     return build_from_frames(games, boxes, market, pbox, out_prob)
 
