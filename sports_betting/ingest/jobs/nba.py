@@ -19,6 +19,7 @@ from sports_betting.ingest.sources.espn.client import EspnClient
 from sports_betting.ingest.sources.espn.handlers import resolve_prop_players
 from sports_betting.ingest.sources.kalshi.client import KalshiClient
 from sports_betting.ingest.sources.kalshi.handlers import unsettled_tickers
+from sports_betting.ingest.sources.polymarket.client import PolymarketClient
 from sports_betting.live.predict import run_predict
 from sports_betting.models.registry import retrain_if_stale
 
@@ -62,6 +63,7 @@ def run_daily(p: Pipeline, days_back: int = 2, days_ahead: int = 7) -> None:
         backfill.fill_nba_stats(p, [season], "TP")
         backfill.fill_kalshi_markets(p, historical_modes=(False,))
         backfill.fill_kalshi_candles(p)
+        backfill.fill_polymarket(p)
 
         with session_scope(p.sessions) as s:
             tickers = unsettled_tickers(s, utcnow())
@@ -119,6 +121,9 @@ def run_snapshot(p: Pipeline, force: bool = False) -> bool:
         for ev in filter(None, events):
             step(p, f"odds {ev}", lambda ev=ev: _process_optional(p, espn.odds(ev)))
             step(p, f"props {ev}", lambda ev=ev: _process_optional(p, espn.prop_bets(ev)))
+
+        poly = PolymarketClient(p, SPORT, LEAGUE)
+        step(p, "polymarket open events", lambda: [p.process(f) for f in poly.game_events(closed=False)])
 
         for series, kind in st.kalshi_nba_series.items():
             def pull(series=series, kind=kind):

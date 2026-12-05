@@ -25,7 +25,7 @@ def upsert_markets(s: Session, rows: list[dict]) -> dict[str, int]:
     s.execute(stmt.on_conflict_do_update(index_elements=["venue", "ticker"], set_=set_))
     return dict(s.execute(
         select(ExchangeMarket.ticker, ExchangeMarket.id)
-        .where(ExchangeMarket.venue == "kalshi", ExchangeMarket.ticker.in_([r["ticker"] for r in rows]))
+        .where(ExchangeMarket.venue == rows[0]["venue"], ExchangeMarket.ticker.in_([r["ticker"] for r in rows]))
     ).all())
 
 

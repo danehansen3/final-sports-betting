@@ -31,6 +31,8 @@ class Settings(BaseSettings):
         "site.web.api.espn.com": 0.5,
         "sports.core.api.espn.com": 0.5,
         "api.elections.kalshi.com": 0.2,
+        "gamma-api.polymarket.com": 0.3,
+        "clob.polymarket.com": 0.3,
     }
 
     kalshi_base_url: str = "https://api.elections.kalshi.com/trade-api/v2"

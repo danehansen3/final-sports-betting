@@ -19,6 +19,7 @@ from sports_betting.ingest.sources.espn import parse as espn_parse
 from sports_betting.ingest.sources.espn.client import EspnClient
 from sports_betting.ingest.sources.kalshi.client import KalshiClient
 from sports_betting.ingest.sources.nba_stats.client import SEASON_TYPES, NbaStatsClient
+from sports_betting.ingest.sources.polymarket.client import PolymarketClient
 
 log = logging.getLogger(__name__)
 SPORT, LEAGUE = "basketball", "nba"
@@ -198,3 +199,34 @@ def backfill_kalshi(p: Pipeline) -> None:
     with job_run("backfill_kalshi", p):
         fill_kalshi_markets(p)
         fill_kalshi_candles(p)
+
+
+# --- Polymarket (consensus price, read-only) ------------------------------------------------------
+
+def fill_polymarket(p: Pipeline, history_hours: int = 72) -> None:
+    """Closed NBA game moneylines + hourly prices for the `history_hours` before each tip."""
+    poly = PolymarketClient(p, SPORT, LEAGUE)
+    step(p, "polymarket closed events", lambda: [p.process(f) for f in poly.game_events(closed=True)])
+    todo = _rows("""
+        SELECT m.id, m.extra->>'token_id', extract(epoch FROM m.close_time)::bigint
+        FROM snap.exchange_market m
+        WHERE m.venue='polymarket' AND m.market_kind='game_winner' AND m.game_id IS NOT NULL
+          AND m.result IS NOT NULL AND m.close_time IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM snap.exchange_candle c WHERE c.market_id = m.id)
+          AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='polymarket' AND f.endpoint='price_history'
+                          AND f.status = 200 AND (f.ctx->>'market_id')::int = m.id)
+        ORDER BY m.close_time""")
+
+    def history(row):
+        mid, token, tip = row
+        f = poly.price_history(mid, token, tip - history_hours * 3600, tip)
+        if f is not None:
+            p.process(f)
+
+    log.info("polymarket price histories to fetch: %d", len(todo))
+    _progress("polymarket history", todo, history, p, every=500)
+
+
+def backfill_polymarket(p: Pipeline) -> None:
+    with job_run("backfill_polymarket", p):
+        fill_polymarket(p)

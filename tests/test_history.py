@@ -105,3 +105,23 @@ def test_current_season_year():
     assert current_season_year(date(2026, 12, 4)) == 2027
     assert current_season_year(date(2027, 6, 10)) == 2027
     assert current_season_year(date(2027, 8, 1)) == 2028
+
+
+def test_polymarket_moneyline_matches_game_and_teams(session, make_fetched):
+    from sports_betting.db.models import ExchangeQuoteSnapshot, Team
+    from sports_betting.ingest.sources.polymarket import handlers as poly
+    from sports_betting.ingest.sources.polymarket import parse as poly_parse
+
+    assert poly_parse.slug_codes("nba-pho-lal-2026-01-02") == ("PHX", "LAL")
+    seed_nba(session)
+    espn.load_scoreboard(session, make_fetched("espn", "scoreboard", load_fixture("espn_scoreboard_20261205.json"), NBA, T0))
+    r = poly.load_events(session, make_fetched("polymarket", "events", load_fixture("polymarket_events_bosdet.json"),
+                                               {**NBA, "closed": False}, T0))
+    assert r["unmatched_game_events"] == 0 and r["markets"] == 2
+    gid = lookup(session, "game", "espn", "401909452")
+    mkts = session.scalars(select(ExchangeMarket).where(ExchangeMarket.venue == "polymarket")).all()
+    assert {m.game_id for m in mkts} == {gid}
+    assert {session.get(Team, m.team_id).abbr for m in mkts} == {"BOS", "DET"}
+    quotes = {q.market_id: q for q in session.scalars(select(ExchangeQuoteSnapshot))}
+    a, b = (quotes[m.id] for m in mkts)
+    assert a.yes_ask + b.yes_bid == 1 and a.yes_bid + b.yes_ask == 1  # complementary books
