@@ -19,8 +19,8 @@ class Settings(BaseSettings):
     raw_retention_days: dict[str, int] = {
         "espn/scoreboard": 30,
         "espn/roster": 30,
-        "espn/summary": 30,
         "kalshi/markets": 30,
+        # espn/summary is kept: it carries play-by-play and win probability we don't parse yet (~1 GB gz)
     }
 
     user_agent: str = "sports-betting-research/0.1"
