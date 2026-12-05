@@ -50,9 +50,18 @@ def cmd_backfill(args) -> None:
         backfill.backfill_nba_stats(p, years, args.kinds)
     elif args.target == "polymarket":
         backfill.backfill_polymarket(p)
+    elif args.target == "kalshi-props":
+        backfill.backfill_kalshi_props(p)
     else:
         backfill.backfill_kalshi(p)
     print(p.stats)
+
+
+def cmd_props_backtest(args) -> None:
+    from sports_betting.props.backtest import PropsConfig, run_props_backtest
+
+    run_props_backtest(PropsConfig(val_end=args.val_end, minutes_before_tip=args.minutes_before_tip,
+                                   train_seasons=args.train_seasons, max_spread=args.max_spread))
 
 
 def cmd_qc(_args) -> None:
@@ -114,7 +123,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--all", action="store_true", help="replay all, not just pending/failed")
     r.set_defaults(fn=cmd_replay)
     b = sub.add_parser("backfill", help="historical backfill (resumable)")
-    b.add_argument("target", choices=["espn", "nba-stats", "kalshi", "polymarket"])
+    b.add_argument("target", choices=["espn", "nba-stats", "kalshi", "kalshi-props", "polymarket"])
     b.add_argument("--from", dest="from_year", type=int, default=2009, help="ESPN season year (2009 = 2008-09)")
     b.add_argument("--to", dest="to_year", type=int, default=2027)
     b.add_argument("--kinds", default="TP", help="nba-stats: T=team logs, P=player logs")
@@ -131,6 +140,12 @@ def main(argv: list[str] | None = None) -> None:
     bt.add_argument("--max-bets", type=int, default=3, help="top-N bets per day by EV")
     bt.add_argument("--minutes-before-tip", type=int, default=60)
     bt.set_defaults(fn=cmd_backtest)
+    pb = sub.add_parser("props-backtest", help="walk-forward player-prop benchmark vs Kalshi ladders")
+    pb.add_argument("--val-end", default="2026-07-01", help="validation before, test from this date")
+    pb.add_argument("--minutes-before-tip", type=int, default=60)
+    pb.add_argument("--train-seasons", type=int, default=2)
+    pb.add_argument("--max-spread", type=float, default=0.10)
+    pb.set_defaults(fn=cmd_props_backtest)
     tr = sub.add_parser("train", help="fit a production model on all completed games")
     tr.add_argument("--model", default="hgb")
     tr.add_argument("--promote", action="store_true", help="pin this version as production")

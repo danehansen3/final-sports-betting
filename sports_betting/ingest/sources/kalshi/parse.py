@@ -93,17 +93,23 @@ def quote_row(m: dict) -> dict:
     }
 
 
+def _field(d: dict, name: str, suffix: str) -> Decimal | None:
+    """The live API names fields 'close_dollars' / 'volume_fp'; /historical uses 'close' / 'volume'."""
+    v = d.get(f"{name}_{suffix}")
+    return dec(v if v is not None else d.get(name))
+
+
 def candle_row(c: dict) -> dict:
     price, bid, ask = c.get("price") or {}, c.get("yes_bid") or {}, c.get("yes_ask") or {}
     return {
         "period_end": datetime.fromtimestamp(c["end_period_ts"], UTC),
-        "price_open": dec(price.get("open")),
-        "price_high": dec(price.get("high")),
-        "price_low": dec(price.get("low")),
-        "price_close": dec(price.get("close")),
-        "price_mean": dec(price.get("mean")),
-        "yes_bid_close": dec(bid.get("close")),
-        "yes_ask_close": dec(ask.get("close")),
-        "volume": dec(c.get("volume")),
-        "open_interest": dec(c.get("open_interest")),
+        "price_open": _field(price, "open", "dollars"),
+        "price_high": _field(price, "high", "dollars"),
+        "price_low": _field(price, "low", "dollars"),
+        "price_close": _field(price, "close", "dollars"),
+        "price_mean": _field(price, "mean", "dollars"),
+        "yes_bid_close": _field(bid, "close", "dollars"),
+        "yes_ask_close": _field(ask, "close", "dollars"),
+        "volume": _field(c, "volume", "fp"),
+        "open_interest": _field(c, "open_interest", "fp"),
     }

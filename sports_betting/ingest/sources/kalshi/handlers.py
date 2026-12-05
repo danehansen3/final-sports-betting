@@ -154,13 +154,30 @@ def load_markets_history(s: Session, f: Fetched) -> dict:
     return {"markets": len(rows), "unmatched_game_events": sum(g is None for g in games.values())}
 
 
-@handler("kalshi", "candles")
-def load_candles(s: Session, f: Fetched) -> dict:
-    market_id, interval = f.ctx["market_id"], f.ctx["interval_min"]
+def _upsert_candles(s: Session, market_id: int, interval: int, candles: list[dict], fetch_id: int) -> int:
     rows = {}
-    for c in f.data.get("candlesticks") or []:
+    for c in candles or []:
         r = parse.candle_row(c)
-        rows[r["period_end"]] = {"market_id": market_id, "interval_min": interval, "fetch_id": f.fetch_id, **r}
+        rows[r["period_end"]] = {"market_id": market_id, "interval_min": interval, "fetch_id": fetch_id, **r}
     upsert(s, ExchangeCandle, list(rows.values()), ["market_id", "interval_min", "period_end"],
            [c for c in next(iter(rows.values()), {}) if c not in ("market_id", "interval_min", "period_end")])
-    return {"candles": len(rows)}
+    return len(rows)
+
+
+@handler("kalshi", "candles")
+def load_candles(s: Session, f: Fetched) -> dict:
+    return {"candles": _upsert_candles(s, f.ctx["market_id"], f.ctx["interval_min"],
+                                       f.data.get("candlesticks"), f.fetch_id)}
+
+
+@handler("kalshi", "event_candles")
+def load_event_candles(s: Session, f: Fetched) -> dict:
+    """All markets of one event; market_tickers[i] goes with market_candlesticks[i]."""
+    tickers = f.data.get("market_tickers") or []
+    ids = dict(s.execute(select(ExchangeMarket.ticker, ExchangeMarket.id).where(
+        ExchangeMarket.venue == "kalshi", ExchangeMarket.ticker.in_(tickers))).all())
+    n = 0
+    for ticker, candles in zip(tickers, f.data.get("market_candlesticks") or [], strict=True):
+        if ticker in ids:
+            n += _upsert_candles(s, ids[ticker], f.ctx["interval_min"], candles, f.fetch_id)
+    return {"candles": n, "unknown_markets": sum(t not in ids for t in tickers)}

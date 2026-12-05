@@ -63,6 +63,8 @@ def run_daily(p: Pipeline, days_back: int = 2, days_ahead: int = 7) -> None:
         backfill.fill_nba_stats(p, [season], "TP")
         backfill.fill_kalshi_markets(p, historical_modes=(False,))
         backfill.fill_kalshi_candles(p)
+        backfill.fill_kalshi_markets(p, historical_modes=(False,), series=backfill.PROP_SERIES)
+        backfill.fill_kalshi_prop_candles(p)
         backfill.fill_polymarket(p)
 
         with session_scope(p.sessions) as s:

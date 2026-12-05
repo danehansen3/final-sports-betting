@@ -56,3 +56,21 @@ class KalshiClient:
                             {"start_ts": start_ts, "end_ts": end_ts, "period_interval": interval_min},
                             {**self._ctx, "market_id": market_id, "ticker": ticker, "interval_min": interval_min},
                             ok_statuses=frozenset({200, 404}))
+
+    def event_candles(self, event_ticker: str, series_ticker: str, start_ts: int, end_ts: int,
+                      interval_min: int = 60) -> Iterator[Fetched]:
+        """Candles for every market of a (live, not yet archived) event in one request. Kalshi caps the
+        candles per response and reports the last period it covered as adjusted_end_ts; we page from there."""
+        while start_ts < end_ts:
+            f = self.p.fetch(self.source, "event_candles",
+                             f"{self.base}/series/{series_ticker}/events/{event_ticker}/candlesticks",
+                             {"start_ts": start_ts, "end_ts": end_ts, "period_interval": interval_min},
+                             {**self._ctx, "event_ticker": event_ticker, "interval_min": interval_min},
+                             ok_statuses=frozenset({200, 404}))
+            if f is None:  # 404: no such event
+                return
+            yield f
+            covered = f.data.get("adjusted_end_ts")
+            if not covered or covered >= end_ts or covered <= start_ts:
+                return
+            start_ts = covered

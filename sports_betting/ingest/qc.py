@@ -89,6 +89,27 @@ FROM snap.exchange_market m LEFT JOIN game.game g ON g.id = m.game_id
 WHERE m.venue = 'kalshi' AND m.market_kind = 'game_winner' AND m.result IN ('yes', 'no')
 """
 
+KALSHI_PROPS = """
+WITH m AS (
+  SELECT m.market_kind, m.game_id, m.player_id, m.result, ceil(m.floor_strike)::int AS line,
+         (m.extra->>'settlement_value')::numeric AS sv
+  FROM snap.exchange_market m JOIN game.game g ON g.id = m.game_id
+  WHERE m.venue = 'kalshi' AND m.market_kind IN ('player_pts', 'player_reb', 'player_ast', 'player_3pm')
+    AND m.result IN ('yes', 'no') AND m.strike_type = 'greater' AND g.status_name = 'STATUS_FINAL'),
+b AS (
+  SELECT DISTINCT ON (game_id, player_id) game_id, player_id, pts, oreb + dreb AS reb, ast, fg3m
+  FROM game.player_box WHERE NOT did_not_play AND minutes > 0
+  ORDER BY game_id, player_id, CASE source WHEN 'nba_stats' THEN 0 ELSE 1 END)
+SELECT m.market_kind, count(*) AS settled, count(*) FILTER (WHERE m.player_id IS NULL) AS no_player,
+  count(*) FILTER (WHERE m.player_id IS NOT NULL AND b.player_id IS NULL) AS player_not_in_box,
+  count(*) FILTER (WHERE m.sv NOT IN (0, 1)) AS voided,
+  count(*) FILTER (WHERE m.sv IN (0, 1) AND (m.result = 'yes') <> (CASE m.market_kind
+     WHEN 'player_pts' THEN b.pts WHEN 'player_reb' THEN b.reb WHEN 'player_ast' THEN b.ast ELSE b.fg3m END
+     >= m.line)) AS result_disagrees_with_box
+FROM m LEFT JOIN b ON b.game_id = m.game_id AND b.player_id = m.player_id
+GROUP BY 1 ORDER BY 1
+"""
+
 ORPHANS = """
 SELECT
   (SELECT count(*) FROM game.game g WHERE NOT EXISTS (
@@ -109,6 +130,7 @@ SECTIONS = [
     ("ESPN vs stats.nba.com player box: % identical", PLAYER_AGREEMENT),
     ("Players present in only one source (games both sources cover)", PLAYER_ONLY_ONE_SOURCE),
     ("Kalshi game-winner settlement vs final score", KALSHI),
+    ("Kalshi player props: settlement vs box score (stat >= line)", KALSHI_PROPS),
     ("Orphans", ORPHANS),
 ]
 

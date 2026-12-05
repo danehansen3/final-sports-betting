@@ -195,10 +195,65 @@ def fill_kalshi_candles(p: Pipeline, candle_series: tuple[str, ...] = ("KXNBAGAM
     _progress("kalshi candles", todo, candles, p, every=500)
 
 
+# Player-prop ladders ("X: 20+ points"). Kalshi keeps their history from 2025-11 (archived) and 2026-10 (live).
+PROP_SERIES = {"KXNBAPTS": "player_pts", "KXNBAREB": "player_reb", "KXNBAAST": "player_ast",
+               "KXNBA3PT": "player_3pm"}
+PROP_CANDLE_HOURS = 48  # pre-tip history kept per prop market
+
+
+def fill_kalshi_prop_candles(p: Pipeline, series: tuple[str, ...] = tuple(PROP_SERIES)) -> None:
+    """Hourly pre-tip prices for settled prop markets. Only the window [tip - 48h, tip] is fetched, and
+    markets listed after tip (Kalshi opens in-game ladders) are skipped: they can't be bet pre-game.
+    Live (not yet archived) events come in one request per event; archived markets one per market."""
+    kalshi = KalshiClient(p, get_settings().kalshi_base_url, SPORT, LEAGUE)
+    base = """
+        FROM snap.exchange_market m JOIN game.game g ON g.id = m.game_id
+        WHERE m.venue='kalshi' AND m.series_ticker = ANY(:series) AND m.result IS NOT NULL
+          AND g.status_name = 'STATUS_FINAL' AND m.open_time < g.scheduled_at
+          AND NOT EXISTS (SELECT 1 FROM snap.exchange_candle c WHERE c.market_id = m.id)"""
+    archived = _rows(f"""
+        SELECT m.id, m.ticker, m.series_ticker,
+               extract(epoch FROM greatest(m.open_time, g.scheduled_at - interval '{PROP_CANDLE_HOURS} hours'))::bigint,
+               extract(epoch FROM g.scheduled_at)::bigint
+        {base} AND coalesce((m.extra->>'historical')::bool, false)
+          AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='kalshi' AND f.endpoint='candles'
+                          AND f.status IN (200, 404) AND (f.ctx->>'market_id')::int = m.id)
+        ORDER BY g.scheduled_at""", series=list(series))
+    live = _rows(f"""
+        SELECT m.event_ticker, min(m.series_ticker),
+               extract(epoch FROM greatest(min(m.open_time), min(g.scheduled_at) - interval '{PROP_CANDLE_HOURS} hours'))::bigint,
+               extract(epoch FROM min(g.scheduled_at))::bigint
+        {base} AND NOT coalesce((m.extra->>'historical')::bool, false)
+          AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='kalshi' AND f.endpoint='event_candles'
+                          AND f.status IN (200, 404) AND f.ctx->>'event_ticker' = m.event_ticker)
+        GROUP BY m.event_ticker ORDER BY min(g.scheduled_at)""", series=list(series))
+
+    def one_market(row):
+        mid, ticker, s_ticker, start, end = row
+        f = kalshi.candles(mid, ticker, s_ticker, True, start, end)
+        if f is not None:
+            p.process(f)
+
+    def one_event(row):
+        ev, s_ticker, start, end = row
+        for f in kalshi.event_candles(ev, s_ticker, start, end):
+            p.process(f)
+
+    log.info("kalshi prop candles to fetch: %d live events, %d archived markets", len(live), len(archived))
+    _progress("kalshi prop event candles", live, one_event, p, every=100)
+    _progress("kalshi prop market candles", archived, one_market, p, every=1000)
+
+
 def backfill_kalshi(p: Pipeline) -> None:
     with job_run("backfill_kalshi", p):
         fill_kalshi_markets(p)
         fill_kalshi_candles(p)
+
+
+def backfill_kalshi_props(p: Pipeline) -> None:
+    with job_run("backfill_kalshi_props", p):
+        fill_kalshi_markets(p, series=PROP_SERIES)
+        fill_kalshi_prop_candles(p)
 
 
 # --- Polymarket (consensus price, read-only) ------------------------------------------------------

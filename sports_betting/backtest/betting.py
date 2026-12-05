@@ -12,13 +12,19 @@ from sports_betting.features.data import american_to_decimal
 
 @dataclass(frozen=True)
 class SizingConfig:
-    """Daily rule: rank the day's candidates by EV, take the top `max_bets_per_day` that clear `min_edge`,
-    stake each at `kelly_fraction` x Kelly, capped at `max_stake` of bankroll."""
+    """Daily rule: rank the day's candidates (by `rank_by`), take the top `max_bets_per_day` that clear the
+    minimum edge, stake each at `kelly_fraction` x Kelly, capped at `max_stake` of bankroll.
+
+    Minimum edge: `min_edge` is expected return per $ (EV%). If `min_edge_points` is set it replaces it with
+    p - cost >= min_edge_points, which doesn't favor cheap contracts (EV% = edge / price).
+    rank_by: "ev" (EV%), "growth" (expected log growth at the stake actually placed) or "edge" (points)."""
     kelly_fraction: float = 0.25
     min_edge: float = 0.02  # required expected return per $ staked, after fees
     max_stake: float = 0.03  # cap per bet, fraction of bankroll
     max_bets_per_day: int = 3
     max_daily_exposure: float = 0.15  # backstop only; top-N x max_stake normally stays below it
+    rank_by: str = "ev"
+    min_edge_points: float | None = None
 
 
 def kalshi_fee_per_contract(price: np.ndarray | float, rate: float = 0.07) -> np.ndarray | float:
@@ -43,13 +49,39 @@ def decimal_odds_bet(p_win: np.ndarray, decimal_odds: np.ndarray) -> pd.DataFram
     return pd.DataFrame({"cost": 1.0 / decimal_odds, "ev": ev, "kelly": kelly})
 
 
+def expected_log_growth(p_win, cost, frac):
+    """E[log(bankroll multiple)] of staking `frac` of bankroll on a $1 contract costing `cost` (fee incl.)."""
+    p, c, f = (np.asarray(v, dtype=float) for v in (p_win, cost, frac))
+    return p * np.log1p(f * (1 / c - 1)) + (1 - p) * np.log1p(-f)
+
+
+def stake_fraction(bets: pd.DataFrame, cfg: SizingConfig) -> pd.Series:
+    return (cfg.kelly_fraction * bets.kelly).clip(upper=cfg.max_stake)
+
+
+def rank_score(bets: pd.DataFrame, cfg: SizingConfig) -> pd.Series:
+    if cfg.rank_by == "ev":
+        return bets.ev
+    if cfg.rank_by == "edge":
+        return bets.p_win - bets.cost
+    if cfg.rank_by == "growth":
+        return pd.Series(expected_log_growth(bets.p_win, bets.cost, stake_fraction(bets, cfg)), index=bets.index)
+    raise ValueError(f"unknown rank_by {cfg.rank_by!r}")
+
+
+def eligible(bets: pd.DataFrame, cfg: SizingConfig) -> pd.Series:
+    if cfg.min_edge_points is not None:
+        return (bets.p_win - bets.cost) >= cfg.min_edge_points
+    return bets.ev >= cfg.min_edge
+
+
 def size_bets(bets: pd.DataFrame, bankroll: float, cfg: SizingConfig) -> pd.Series:
-    """Stake (in $) per candidate: only the day's top-N by EV that clear min_edge get a stake, each
-    fractional Kelly capped per bet. Everything else gets 0."""
-    eligible = bets.ev >= cfg.min_edge
-    rank = bets.ev.where(eligible).groupby(bets.bet_day).rank(ascending=False, method="first")
-    chosen = eligible & (rank <= cfg.max_bets_per_day)
-    frac = (cfg.kelly_fraction * bets.kelly).clip(upper=cfg.max_stake).where(chosen, 0.0)
+    """Stake (in $) per candidate: only the day's top-N (by cfg.rank_by) that clear the minimum edge get a
+    stake, each fractional Kelly capped per bet. Everything else gets 0."""
+    ok = eligible(bets, cfg)
+    rank = rank_score(bets, cfg).where(ok).groupby(bets.bet_day).rank(ascending=False, method="first")
+    chosen = ok & (rank <= cfg.max_bets_per_day)
+    frac = stake_fraction(bets, cfg).where(chosen, 0.0)
     day_total = frac.groupby(bets.bet_day).transform("sum")
     scale = (cfg.max_daily_exposure / day_total).clip(upper=1.0).fillna(1.0)
     return frac * scale * bankroll
@@ -64,13 +96,14 @@ def explain(row) -> str:
 
 
 def simulate(bets: pd.DataFrame, cfg: SizingConfig, bankroll: float = 1.0) -> pd.DataFrame:
-    """Day-by-day bankroll simulation. bets needs: bet_day, ev, kelly, cost, won (0/1).
-    Stakes are sized from the bankroll at the start of each day; a winning $1 contract-equivalent returns
-    stake / cost."""
+    """Day-by-day bankroll simulation. bets needs: bet_day, ev, kelly, cost, won (0/1), and optionally
+    payout (what one contract settled at, 0..1; a voided market settles in between). Stakes are sized from
+    the bankroll at the start of each day; stake buys stake / cost contracts."""
     out = []
     for day, d in bets.sort_values("bet_day").groupby("bet_day", sort=True):
         stake = size_bets(d, bankroll, cfg)
-        pnl = np.where(d.won == 1, stake / d.cost - stake, -stake)
+        payout = d.payout if "payout" in d else d.won
+        pnl = stake / d.cost * payout - stake
         out.append(d.assign(stake=stake, pnl=pnl, bankroll_before=bankroll))
         bankroll += float(pnl.sum())
     res = pd.concat(out) if out else bets.assign(stake=0.0, pnl=0.0, bankroll_before=bankroll)
