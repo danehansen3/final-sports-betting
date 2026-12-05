@@ -115,13 +115,15 @@ def test_kalshi_pricing_and_kelly():
     assert betting.binary_contract_bet(np.array([0.40]), np.array([0.50])).kelly[0] == 0
 
 
-def test_simulation_pnl_and_caps():
-    bets = pd.DataFrame({"bet_day": ["d1", "d1", "d2"], "ev": [0.2, 0.2, 0.2], "kelly": [0.5, 0.5, 0.5],
-                         "cost": [0.5, 0.5, 0.5], "won": [1, 0, 1]})
-    cfg = betting.SizingConfig(kelly_fraction=0.25, min_edge=0.02, max_stake=0.1, max_daily_exposure=0.15)
+def test_top_n_by_ev_and_kelly_stakes():
+    bets = pd.DataFrame({"bet_day": ["d1"] * 4 + ["d2"], "ev": [0.05, 0.20, 0.10, 0.01, 0.08],
+                         "kelly": [0.10, 0.40, 0.20, 0.02, 0.16], "cost": [0.5] * 5, "won": [1, 0, 1, 1, 1]})
+    cfg = betting.SizingConfig(kelly_fraction=0.25, min_edge=0.02, max_stake=0.06, max_bets_per_day=2)
+    stakes = betting.size_bets(bets, 100.0, cfg)
+    # d1: top 2 by EV are rows 1 (ev .20) and 2 (ev .10); row 0 is 3rd, row 3 below min_edge
+    assert list(stakes.round(4)) == [0.0, 6.0, 5.0, 0.0, 4.0]  # 1/4 Kelly: .1->capped 6, .05, .04
+
     sim = betting.simulate(bets, cfg, bankroll=100.0)
     d1 = sim[sim.bet_day == "d1"]
-    assert d1.stake.sum() == pytest.approx(15.0)  # 2 x 10 capped to 15% daily exposure
-    assert d1.pnl.sum() == pytest.approx(7.5 - 7.5)  # win pays stake (7.5) at cost 0.5, loss loses 7.5
-    d2 = sim[sim.bet_day == "d2"]
-    assert d2.bankroll_before.iloc[0] == pytest.approx(100.0)
+    assert d1.pnl.sum() == pytest.approx(-6.0 + 5.0)  # loss loses stake; win at cost .5 profits stake
+    assert sim[sim.bet_day == "d2"].bankroll_before.iloc[0] == pytest.approx(99.0)

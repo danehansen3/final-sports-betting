@@ -3,6 +3,20 @@
 _Drafted 2026-12-04. Sources: the user's research chat, plus papers checked directly (arXiv 2107.08827,
 2010.12508). Each section lists what the source says and what we do about it._
 
+## 0. The strategy (plain language)
+
+Every day:
+1. The model gives each team a win probability.
+2. Each team's Kalshi contract costs its ask plus fee. Expected value = probability / cost − 1.
+3. Rank that day's bets by EV. Take the **top 3** that clear **+2% EV** (at most one side per game).
+4. Stake each at **¼ Kelly**, capped at **3% of bankroll**.
+5. Every proposal comes with one line of rationale, e.g. *"BOS to win: model 62%, price 55c + 1.7c fee = 56.7c → EV +9.3%, stake $25"*.
+
+The consensus price (Polymarket, plus Novig once connected) is a **benchmark** the model must beat, an
+**input** the model learns to correct, and a **baseline** rule-based strategy. It is not the strategy itself.
+The ML model, trained on box-score and player data, is the strategy. The secondary meta-labeling model is
+postponed.
+
 ## 1. Objective: maximize bankroll growth, but train on calibration
 
 There are three layers, and each is optimized separately:

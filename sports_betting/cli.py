@@ -68,7 +68,7 @@ def cmd_backtest(args) -> None:
 
     wf = WalkForwardConfig(start=args.start, end=args.end, retrain_days=args.retrain_days,
                            train_seasons=args.train_seasons)
-    sizing = SizingConfig(kelly_fraction=args.kelly, min_edge=args.min_edge)
+    sizing = SizingConfig(kelly_fraction=args.kelly, min_edge=args.min_edge, max_bets_per_day=args.max_bets)
     run_backtest(args.models.split(","), wf, sizing, args.minutes_before_tip)
 
 
@@ -128,6 +128,7 @@ def main(argv: list[str] | None = None) -> None:
     bt.add_argument("--train-seasons", type=int, default=None)
     bt.add_argument("--kelly", type=float, default=0.25)
     bt.add_argument("--min-edge", type=float, default=0.02)
+    bt.add_argument("--max-bets", type=int, default=3, help="top-N bets per day by EV")
     bt.add_argument("--minutes-before-tip", type=int, default=60)
     bt.set_defaults(fn=cmd_backtest)
     tr = sub.add_parser("train", help="fit a production model on all completed games")

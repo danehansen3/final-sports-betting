@@ -12,10 +12,13 @@ from sports_betting.features.data import american_to_decimal
 
 @dataclass(frozen=True)
 class SizingConfig:
+    """Daily rule: rank the day's candidates by EV, take the top `max_bets_per_day` that clear `min_edge`,
+    stake each at `kelly_fraction` x Kelly, capped at `max_stake` of bankroll."""
     kelly_fraction: float = 0.25
     min_edge: float = 0.02  # required expected return per $ staked, after fees
     max_stake: float = 0.03  # cap per bet, fraction of bankroll
-    max_daily_exposure: float = 0.15  # cap per ET day, fraction of bankroll
+    max_bets_per_day: int = 3
+    max_daily_exposure: float = 0.15  # backstop only; top-N x max_stake normally stays below it
 
 
 def kalshi_fee_per_contract(price: np.ndarray | float, rate: float = 0.07) -> np.ndarray | float:
@@ -41,11 +44,23 @@ def decimal_odds_bet(p_win: np.ndarray, decimal_odds: np.ndarray) -> pd.DataFram
 
 
 def size_bets(bets: pd.DataFrame, bankroll: float, cfg: SizingConfig) -> pd.Series:
-    """Stake (in $) per candidate bet: fractional Kelly, per-bet cap, per-day cap (scaled pro rata)."""
-    frac = (cfg.kelly_fraction * bets.kelly).clip(upper=cfg.max_stake).where(bets.ev >= cfg.min_edge, 0.0)
+    """Stake (in $) per candidate: only the day's top-N by EV that clear min_edge get a stake, each
+    fractional Kelly capped per bet. Everything else gets 0."""
+    eligible = bets.ev >= cfg.min_edge
+    rank = bets.ev.where(eligible).groupby(bets.bet_day).rank(ascending=False, method="first")
+    chosen = eligible & (rank <= cfg.max_bets_per_day)
+    frac = (cfg.kelly_fraction * bets.kelly).clip(upper=cfg.max_stake).where(chosen, 0.0)
     day_total = frac.groupby(bets.bet_day).transform("sum")
     scale = (cfg.max_daily_exposure / day_total).clip(upper=1.0).fillna(1.0)
     return frac * scale * bankroll
+
+
+def explain(row) -> str:
+    """One-line, human-readable rationale for a bet."""
+    fee = row.cost - row.ask
+    return (f"{row.team} to win: model {row.p_win:.0%}, price {row.ask * 100:.0f}c + {fee * 100:.1f}c fee "
+            f"= {row.cost * 100:.1f}c -> EV {row.ev:+.1%}, stake ${row.stake:,.2f} "
+            f"({row.contracts} contracts, Kelly {row.kelly:.1%})")
 
 
 def simulate(bets: pd.DataFrame, cfg: SizingConfig, bankroll: float = 1.0) -> pd.DataFrame:

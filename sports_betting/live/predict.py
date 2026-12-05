@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import text
 
-from sports_betting.backtest.betting import SizingConfig, binary_contract_bet, size_bets
+from sports_betting.backtest.betting import SizingConfig, binary_contract_bet, explain, size_bets
 from sports_betting.common.config import get_settings
 from sports_betting.common.timeutil import utcnow
 from sports_betting.db.models import Prediction, Proposal
@@ -80,7 +80,11 @@ def run_predict(sizing: SizingConfig | None = None, max_quote_age_min: int = 45)
     c = c.sort_values("ev", ascending=False).drop_duplicates("game_id")  # one side per game, as in backtest
     c["stake"] = size_bets(c, st.bankroll, sizing)
     c["contracts"] = [floor(st_ / cost) for st_, cost in zip(c.stake, c.cost, strict=True)]
-    bets = c[c.contracts > 0]
+    bets = c[c.contracts > 0].copy()
+    abbr = dict(zip(upcoming.home_team_id, upcoming.home_abbr, strict=False))
+    abbr.update(zip(upcoming.away_team_id, upcoming.away_abbr, strict=False))
+    bets["team"] = bets.team_id.map(abbr)
+    bets["rationale"] = [explain(r) for r in bets.itertuples()]
 
     with session_scope() as s:
         for r in bets.itertuples():
@@ -90,4 +94,4 @@ def run_predict(sizing: SizingConfig | None = None, max_quote_age_min: int = 45)
                            kelly=round(r.kelly, 5), stake=round(r.stake, 2), contracts=r.contracts,
                            status="proposed", created_at=now))
     log.info("predicted %d games, %d proposals (skipped %d awaiting results)", len(upcoming), len(bets), skipped)
-    return c[["home_abbr", "away_abbr", "scheduled_at", "ticker", "p_win", "ask", "cost", "ev", "stake", "contracts"]]
+    return bets[["away_abbr", "home_abbr", "scheduled_at", "ticker", "rationale"]]
