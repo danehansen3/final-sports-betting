@@ -37,3 +37,6 @@ line-length = 110
 
 [tool.ruff.lint]
 ignore = ["RUF012"]  # SQLAlchemy __table_args__ idiom
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["C408"]
