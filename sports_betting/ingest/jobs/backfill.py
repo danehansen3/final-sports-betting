@@ -49,73 +49,89 @@ def espn_season_dates(p: Pipeline, espn: EspnClient, year: int) -> list[date]:
     return espn_parse.parse_calendar(f.data)
 
 
-def backfill_espn(p: Pipeline, years: Iterable[int]) -> None:
+def fill_espn_scoreboards(p: Pipeline, years: Iterable[int]) -> None:
+    """Load games for every calendar date of the given seasons. Dates the daily job covers are left to it."""
     espn = EspnClient(p, SPORT, LEAGUE)
+    cutoff = et_date(utcnow()) - timedelta(days=2)
+    done = set(_query("""SELECT query->>'dates' FROM raw.fetch_log
+                         WHERE source='espn' AND endpoint='scoreboard' AND parse_status='ok'"""))
+    for year in years:
+        dates = [d for d in espn_season_dates(p, espn, year) if d < cutoff and d.strftime("%Y%m%d") not in done]
+        log.info("season %d: %d scoreboard dates to fetch", year, len(dates))
+        _progress(f"scoreboard {year}", dates, lambda d: p.process(espn.scoreboard(d)), p)
+
+
+def fill_espn_games(p: Pipeline, years: Iterable[int]) -> None:
+    """Box scores + lines for every completed game in `years` that doesn't have them yet.
+    Shared by the historical backfill and the daily job, so both produce identical rows."""
+    espn = EspnClient(p, SPORT, LEAGUE)
+    years = list(years)
+    # completed games only: ESPN marks postponed/canceled games state='post' with a 0-0 score
+    season_filter = "s.year = ANY(:years) AND s.season_type = ANY(:types) AND g.status_name = 'STATUS_FINAL'"
+    summaries = _query(f"""
+        SELECT x.external_key FROM game.game g
+        JOIN ref.season s ON s.id = g.season_id
+        JOIN ref.external_id x ON x.entity_type='game' AND x.source='espn' AND x.entity_id=g.id
+        WHERE {season_filter}
+          AND NOT EXISTS (SELECT 1 FROM game.team_box b WHERE b.game_id=g.id AND b.source='espn')
+          AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='espn' AND f.endpoint='summary'
+                          AND f.parse_status='ok' AND f.ctx->>'event_id'=x.external_key)
+        ORDER BY g.scheduled_at""", years=years, types=list(GAME_SEASON_TYPES))
+    odds = _query(f"""
+        SELECT x.external_key FROM game.game g
+        JOIN ref.season s ON s.id = g.season_id
+        JOIN ref.external_id x ON x.entity_type='game' AND x.source='espn' AND x.entity_id=g.id
+        WHERE {season_filter}
+          AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='espn' AND f.endpoint='odds_history'
+                          AND f.status IN (200, 404) AND f.parse_status <> 'error'
+                          AND f.ctx->>'event_id'=x.external_key)
+        ORDER BY g.scheduled_at""", years=years, types=list(GAME_SEASON_TYPES))
+    log.info("summaries to fetch: %d, odds to fetch: %d", len(summaries), len(odds))
+
+    def process_optional(fetched):
+        if fetched is not None:
+            p.process(fetched)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [
+            pool.submit(_progress, "summaries", summaries, lambda ev: p.process(espn.summary(ev)), p),
+            pool.submit(_progress, "odds_history", odds, lambda ev: process_optional(espn.odds_history(ev)), p),
+        ]
+        for j in jobs:
+            j.result()
+
+
+def backfill_espn(p: Pipeline, years: Iterable[int]) -> None:
     years = list(years)
     with job_run("backfill_espn", p):
         with session_scope(p.sessions) as s:
             seed_nba(s)
-        # 1) scoreboards (games). Dates the daily job covers are left to it.
-        cutoff = et_date(utcnow()) - timedelta(days=2)
-        done = set(_query("""SELECT query->>'dates' FROM raw.fetch_log
-                             WHERE source='espn' AND endpoint='scoreboard' AND parse_status='ok'"""))
-        for year in years:
-            dates = [d for d in espn_season_dates(p, espn, year) if d < cutoff and d.strftime("%Y%m%d") not in done]
-            log.info("season %d: %d scoreboard dates to fetch", year, len(dates))
-            _progress(f"scoreboard {year}", dates, lambda d: p.process(espn.scoreboard(d)), p)
-
-        # 2) summaries (box scores) and historical lines, in parallel (different hosts)
-        season_filter = "s.year = ANY(:years) AND s.season_type = ANY(:types) AND g.state = 'post'"
-        summaries = _query(f"""
-            SELECT x.external_key FROM game.game g
-            JOIN ref.season s ON s.id = g.season_id
-            JOIN ref.external_id x ON x.entity_type='game' AND x.source='espn' AND x.entity_id=g.id
-            WHERE {season_filter}
-              AND NOT EXISTS (SELECT 1 FROM game.team_box b WHERE b.game_id=g.id AND b.source='espn')
-              AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='espn' AND f.endpoint='summary'
-                              AND f.parse_status='ok' AND f.ctx->>'event_id'=x.external_key)
-            ORDER BY g.scheduled_at""", years=years, types=list(GAME_SEASON_TYPES))
-        odds = _query(f"""
-            SELECT x.external_key FROM game.game g
-            JOIN ref.season s ON s.id = g.season_id
-            JOIN ref.external_id x ON x.entity_type='game' AND x.source='espn' AND x.entity_id=g.id
-            WHERE {season_filter}
-              AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='espn' AND f.endpoint='odds_history'
-                              AND f.status IN (200, 404) AND f.parse_status <> 'error'
-                              AND f.ctx->>'event_id'=x.external_key)
-            ORDER BY g.scheduled_at""", years=years, types=list(GAME_SEASON_TYPES))
-        log.info("summaries to fetch: %d, odds to fetch: %d", len(summaries), len(odds))
-
-        def process_optional(fetched):
-            if fetched is not None:
-                p.process(fetched)
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = [
-                pool.submit(_progress, "summaries", summaries, lambda ev: p.process(espn.summary(ev)), p),
-                pool.submit(_progress, "odds_history", odds, lambda ev: process_optional(espn.odds_history(ev)), p),
-            ]
-            for j in jobs:
-                j.result()
+        fill_espn_scoreboards(p, years)
+        fill_espn_games(p, years)
 
 
 # --- stats.nba.com --------------------------------------------------------------------------------
 
-def backfill_nba_stats(p: Pipeline, years: Iterable[int], kinds: str = "TP") -> None:
-    """Team logs first (they link NBA game ids to our games), then player logs."""
+def fill_nba_stats(p: Pipeline, years: Iterable[int], kinds: str = "TP") -> None:
+    """Team logs first (they link NBA game ids to our games), then player logs. Completed seasons are
+    fetched once; the latest season in `years` is always refreshed (it's still being played)."""
     client = NbaStatsClient(p)
     years = list(years)
+    for kind in kinds:
+        endpoint = "team_game_log" if kind == "T" else "player_game_log"
+        done = {(r[0], r[1]) for r in _rows("""
+            SELECT (ctx->>'espn_year')::int, ctx->>'season_type' FROM raw.fetch_log
+            WHERE source='nba_stats' AND endpoint=:endpoint AND parse_status='ok'""", endpoint=endpoint)}
+        for year in years:
+            for st in SEASON_TYPES:
+                if (year, st) in done and year != max(years):
+                    continue
+                step(p, f"{endpoint} {year} {st}", lambda y=year, st=st, k=kind: _process_nba(p, client, y, st, k))
+
+
+def backfill_nba_stats(p: Pipeline, years: Iterable[int], kinds: str = "TP") -> None:
     with job_run("backfill_nba_stats", p):
-        for kind in kinds:
-            endpoint = "team_game_log" if kind == "T" else "player_game_log"
-            done = {(r[0], r[1]) for r in _rows("""
-                SELECT (ctx->>'espn_year')::int, ctx->>'season_type' FROM raw.fetch_log
-                WHERE source='nba_stats' AND endpoint=:endpoint AND parse_status='ok'""", endpoint=endpoint)}
-            for year in years:
-                for st in SEASON_TYPES:
-                    if (year, st) in done and year != max(years):  # always refresh the latest season
-                        continue
-                    step(p, f"{endpoint} {year} {st}", lambda y=year, st=st, k=kind: _process_nba(p, client, y, st, k))
+        fill_nba_stats(p, years, kinds)
 
 
 def _process_nba(p: Pipeline, client: NbaStatsClient, year: int, season_type: str, kind: str) -> None:
@@ -134,36 +150,47 @@ def _rows(sql: str, **params) -> list[tuple]:
 HISTORY_SERIES = {"KXNBAGAME": "game_winner", "KXNBASPREAD": "spread", "KXNBATOTAL": "total"}
 
 
-def backfill_kalshi(p: Pipeline, series: dict[str, str] | None = None, candle_series: tuple[str, ...] = ("KXNBAGAME",)) -> None:
+def fill_kalshi_markets(p: Pipeline, historical_modes: tuple[bool, ...] = (True, False),
+                        series: dict[str, str] | None = None) -> None:
+    """Settled markets. The daily job only needs the live API (historical_modes=(False,)); markets
+    move to /historical some time after settlement, by which point we already have them."""
     kalshi = KalshiClient(p, get_settings().kalshi_base_url, SPORT, LEAGUE)
-    series = series or HISTORY_SERIES
+    for s_ticker, kind in (series or HISTORY_SERIES).items():
+        for historical in historical_modes:
+            def pull(s_ticker=s_ticker, kind=kind, historical=historical):
+                n = 0
+                for f in kalshi.settled_markets(s_ticker, kind, historical):
+                    p.process(f)
+                    n += len(f.data.get("markets", []))
+                log.info("kalshi %s historical=%s: %d markets", s_ticker, historical, n)
+            step(p, f"kalshi markets {s_ticker} hist={historical}", pull)
+
+
+def fill_kalshi_candles(p: Pipeline, candle_series: tuple[str, ...] = ("KXNBAGAME",)) -> None:
+    """Hourly price history for settled, game-linked markets that don't have it yet."""
+    kalshi = KalshiClient(p, get_settings().kalshi_base_url, SPORT, LEAGUE)
+    todo = _rows("""
+        SELECT m.id, m.ticker, m.series_ticker, coalesce((m.extra->>'historical')::bool, false),
+               extract(epoch FROM m.open_time)::bigint, extract(epoch FROM m.close_time)::bigint
+        FROM snap.exchange_market m
+        WHERE m.venue='kalshi' AND m.series_ticker = ANY(:series) AND m.result IS NOT NULL
+          AND m.game_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM snap.exchange_candle c WHERE c.market_id = m.id)
+          AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='kalshi' AND f.endpoint='candles'
+                          AND f.status IN (200, 404) AND (f.ctx->>'market_id')::int = m.id)
+        ORDER BY m.open_time""", series=list(candle_series))
+
+    def candles(row):
+        mid, ticker, s_ticker, hist, start, end = row
+        f = kalshi.candles(mid, ticker, s_ticker, hist, start, end)
+        if f is not None:
+            p.process(f)
+
+    log.info("kalshi candles to fetch: %d markets", len(todo))
+    _progress("kalshi candles", todo, candles, p, every=500)
+
+
+def backfill_kalshi(p: Pipeline) -> None:
     with job_run("backfill_kalshi", p):
-        for s_ticker, kind in series.items():
-            for historical in (True, False):
-                def pull(s_ticker=s_ticker, kind=kind, historical=historical):
-                    n = 0
-                    for f in kalshi.settled_markets(s_ticker, kind, historical):
-                        p.process(f)
-                        n += len(f.data.get("markets", []))
-                    log.info("kalshi %s historical=%s: %d markets", s_ticker, historical, n)
-                step(p, f"kalshi markets {s_ticker} hist={historical}", pull)
-
-        todo = _rows("""
-            SELECT m.id, m.ticker, m.series_ticker, coalesce((m.extra->>'historical')::bool, false),
-                   extract(epoch FROM m.open_time)::bigint, extract(epoch FROM m.close_time)::bigint
-            FROM snap.exchange_market m
-            WHERE m.venue='kalshi' AND m.series_ticker = ANY(:series) AND m.result IS NOT NULL
-              AND m.game_id IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM snap.exchange_candle c WHERE c.market_id = m.id)
-              AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='kalshi' AND f.endpoint='candles'
-                              AND f.status IN (200, 404) AND (f.ctx->>'market_id')::int = m.id)
-            ORDER BY m.open_time""", series=list(candle_series))
-
-        def candles(row):
-            mid, ticker, s_ticker, hist, start, end = row
-            f = kalshi.candles(mid, ticker, s_ticker, hist, start, end)
-            if f is not None:
-                p.process(f)
-
-        log.info("kalshi candles to fetch: %d markets", len(todo))
-        _progress("kalshi candles", todo, candles, p, every=500)
+        fill_kalshi_markets(p)
+        fill_kalshi_candles(p)

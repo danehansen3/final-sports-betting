@@ -95,3 +95,13 @@ def test_kalshi_history_and_candles(session, make_fetched):
                                               {**NBA, "market_id": m.id, "interval_min": 60}, T0))
     c = session.scalars(select(ExchangeCandle)).one()
     assert c.price_close == Decimal("0.58") and c.yes_ask_close == Decimal("0.59")
+
+
+def test_current_season_year():
+    from datetime import date
+
+    from sports_betting.ingest.jobs.nba import current_season_year
+
+    assert current_season_year(date(2026, 12, 4)) == 2027
+    assert current_season_year(date(2027, 6, 10)) == 2027
+    assert current_season_year(date(2027, 8, 1)) == 2028

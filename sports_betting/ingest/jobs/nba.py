@@ -1,7 +1,7 @@
 """NBA daily refresh and intraday snapshot jobs."""
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import func, select
 
@@ -9,6 +9,7 @@ from sports_betting.common.config import get_settings
 from sports_betting.common.timeutil import et_date, utcnow
 from sports_betting.db.models import ExternalId, JobRun, Team
 from sports_betting.db.session import session_scope
+from sports_betting.ingest.jobs import backfill
 from sports_betting.ingest.jobs.common import job_run, step
 from sports_betting.ingest.pipeline import Pipeline
 from sports_betting.ingest.resolve import entities
@@ -25,6 +26,11 @@ SPORT, LEAGUE = "basketball", "nba"
 
 def _clients(p: Pipeline) -> tuple[EspnClient, KalshiClient]:
     return EspnClient(p, SPORT, LEAGUE), KalshiClient(p, get_settings().kalshi_base_url, SPORT, LEAGUE)
+
+
+def current_season_year(today: date) -> int:
+    """ESPN season year (the calendar year the season ends): Aug-Dec belong to next year's season."""
+    return today.year + 1 if today.month >= 8 else today.year
 
 
 def run_daily(p: Pipeline, days_back: int = 2, days_ahead: int = 7) -> None:
@@ -46,6 +52,14 @@ def run_daily(p: Pipeline, days_back: int = 2, days_ahead: int = 7) -> None:
             ).all()
         for tid in espn_team_ids:
             step(p, f"roster {tid}", lambda tid=tid: p.process(espn.roster(tid)))
+
+        # Same fill functions as the historical backfill, limited to the current season, so live and
+        # historical rows are produced by identical code.
+        season = current_season_year(today)
+        backfill.fill_espn_games(p, [season])
+        backfill.fill_nba_stats(p, [season], "TP")
+        backfill.fill_kalshi_markets(p, historical_modes=(False,))
+        backfill.fill_kalshi_candles(p)
 
         with session_scope(p.sessions) as s:
             tickers = unsettled_tickers(s, utcnow())

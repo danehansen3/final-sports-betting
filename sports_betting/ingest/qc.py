@@ -9,11 +9,13 @@ STATS = ("pts", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "oreb", "dreb", "reb
 
 COVERAGE = """
 WITH g AS (
-  SELECT g.id, s.year, s.season_type, g.state
+  SELECT g.id, s.year, s.season_type, g.status_name
   FROM game.game g JOIN ref.season s ON s.id = g.season_id
   WHERE s.season_type IN (2, 3, 5)
 )
-SELECT year, season_type AS type, count(*) AS games, count(*) FILTER (WHERE state='post') AS final,
+SELECT year, season_type AS type, count(*) AS games,
+  count(*) FILTER (WHERE status_name='STATUS_FINAL') AS final,
+  count(*) FILTER (WHERE status_name IN ('STATUS_POSTPONED','STATUS_CANCELED')) AS postponed,
   count(*) FILTER (WHERE (SELECT count(*) FROM game.team_box b WHERE b.game_id=g.id AND b.source='espn') = 2) AS espn_box,
   count(*) FILTER (WHERE (SELECT count(*) FROM game.team_box b WHERE b.game_id=g.id AND b.source='nba_stats') = 2) AS nba_box,
   count(*) FILTER (WHERE EXISTS (SELECT 1 FROM game.book_line l WHERE l.game_id=g.id)) AS any_line,
@@ -30,7 +32,7 @@ SCORE_VS_BOX = """
 SELECT count(*) AS finals_with_box,
   count(*) FILTER (WHERE (b.is_home AND b.pts <> g.home_score) OR (NOT b.is_home AND b.pts <> g.away_score)) AS mismatches
 FROM game.game g JOIN game.team_box b ON b.game_id = g.id AND b.source = 'espn'
-WHERE g.state = 'post'
+WHERE g.status_name = 'STATUS_FINAL'
 """
 
 TEAM_VS_PLAYERS = """
@@ -80,7 +82,7 @@ SELECT
 KALSHI = """
 SELECT count(*) AS settled_winner_mkts,
   count(*) FILTER (WHERE m.game_id IS NULL) AS no_game,
-  count(*) FILTER (WHERE g.state = 'post' AND (
+  count(*) FILTER (WHERE g.status_name = 'STATUS_FINAL' AND (
      (m.result = 'yes') <> (m.team_id = CASE WHEN g.home_score > g.away_score THEN g.home_team_id
                                           ELSE g.away_team_id END))) AS result_disagrees_with_score
 FROM snap.exchange_market m LEFT JOIN game.game g ON g.id = m.game_id
