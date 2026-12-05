@@ -1,0 +1,68 @@
+# Modeling research → pipeline decisions
+
+_Drafted 2026-12-04. Sources: the user's research chat, plus papers checked directly (arXiv 2107.08827,
+2010.12508). Each section lists what the source says and what we do about it._
+
+## 1. Objective: maximize bankroll growth, but train on calibration
+
+There are three layers, and each is optimized separately:
+
+| Layer | Optimize | Why |
+|---|---|---|
+| Prediction | Log loss / Brier score (calibration), never accuracy, never backtest profit | Profit is a noisy target, so tuning on it fits luck. Walsh & Joshi (2024, NBA) found calibration-selected models had +34.7% average ROI vs −35.2% for accuracy-selected ones. |
+| Decision | Bet only if p × payout − 1 − fees ≥ a minimum edge | This is where EV comes in. |
+| Sizing | Fractional Kelly, adapted for uncertainty and correlated bets | Kelly maximizes long-run log wealth. Uhrín et al. (2021) found an adaptive fractional Kelly works best across horse racing, basketball and soccer, and that extra risk controls are needed because the formal strategies assume you know the true probabilities. |
+
+**Status:** the pipeline already follows this structure. Gaps: calibration (expected calibration error) isn't reported yet, and the Kelly fraction isn't yet adjusted for uncertainty.
+
+## 2. Edge vs the market, not accuracy
+
+- **First backtest (2026-12-04):** our best team-only model has log loss 0.603 vs Kalshi's 0.581 on the same 1,402 games. A model that is worse than the market *and* closely correlated with it (0.90) has nothing to exploit. Its disagreements are just its errors.
+- **Hubáček & Šír, "Beating the market with a bad predictive model"** (arXiv 2010.12508): train with a penalty on correlation with the market's implied probability. A model that is worse at prediction but decorrelated from the market can still find systematic profit.
+  - **→ Plan:** add model kind `decorr`: logistic loss + γ·corr(p, p_market), with γ tuned on a validation period.
+- **Hubáček, Šourek & Železný (2019), "Exploiting sports-betting market using machine learning":** the earlier applied version of the same idea.
+- **Market-anchored model:** predict the adjustment to the market's probability (the market as a prior) rather than predicting from scratch.
+
+## 3. Rule-based strategies (no forecasting model)
+
+- **Buchdahl, "Wisdom of the (Pinnacle) Crowd":** remove the vig from Pinnacle's price to get a fair price, then bet any venue offering better than that.
+  - **→ Plan:** compare the de-vigged sharp price with the Kalshi ask, net of fees.
+- **Kaunitz et al., "Beating the bookies with their own numbers":** bet when a book's odds beat the consensus implied probability by a margin. They were limited by bookmakers within months.
+  - Exchanges (Kalshi, Polymarket, Novig) don't limit winning accounts, which is a structural advantage for us. The cost is fees.
+- **⚠ Parity issue:** ESPN gives us historical Pinnacle lines, but its live feed has only DraftKings. A Pinnacle-based live strategy needs a live sharp-price source. Options: a paid odds API, or Polymarket/Novig prices as the consensus. **Decision pending.**
+
+## 4. Ideas from *Advances in Financial Machine Learning* (López de Prado)
+
+| AFML concept | How it applies here | Plan |
+|---|---|---|
+| Walk-forward / purged CV with embargo | Game outcomes don't overlap in time, but rolling features and playoff series link nearby games | Walk-forward already. Add an embargo (skip N days after each training cutoff) and **combinatorial purged CV by season** for distributions, not single paths. |
+| Probability of Backtest Overfitting (Bailey, Borwein, López de Prado & Zhu) | We will try many models, thresholds and Kelly fractions | Log every trial. Compute PBO with combinatorially symmetric CV over seasons. |
+| Deflated Sharpe Ratio (Bailey & López de Prado) | Betting returns are very skewed (longshots) and we run many trials | Report a deflated Sharpe for each strategy, using the number of trials from the ledger. |
+| Feature importance: MDI / MDA / SFI, clustered MDA | Many correlated rating features (net/ortg/drtg × windows) | Permutation importance on out-of-sample folds (MDA), single-feature importance (SFI) and clustered MDA. Drop features that don't help out of sample. |
+| Meta-labeling | Primary signal = rule (sharp vs Kalshi gap) or model side. A secondary classifier predicts "is this bet profitable / beats the close?" | Model kind `meta`. Its output scales stake size. |
+| Bet sizing from predicted probabilities | Convert the meta-model's confidence into a stake, discounting for concurrent bets | Kelly × meta-confidence, with nightly exposure caps (already). Plan: correlation-aware caps for bets on the same game or team. |
+| Sample weights (time decay) | The league has changed (3-point era, pace, load management) | Add time-decay sample weights as a hyperparameter, tuned on validation. |
+| Trial accounting / research ledger | Avoid selection bias | `data/backtests/*/config.json` already. Plan: a `trials` ledger that DSR/PBO read from. |
+
+## 5. Validation hygiene (decided)
+
+1. Split time into three parts: **train** (fit), **validation** (choose model and hyperparameters, including γ, edge threshold, Kelly fraction and decay) and **test** (final report). The test seasons are never used for selection.
+2. Primary success metric: **closing line value on out-of-sample bets** (much lower variance than ROI), plus log loss vs the market.
+3. A strategy goes live (proposals enabled) only if, on the test period, it (a) has positive average CLV with a confidence interval excluding 0, (b) has PBO < 0.2, and (c) keeps a positive deflated Sharpe after counting all trials.
+4. Start at ¼ Kelly. Never go above ½.
+
+## 6. Reading list
+
+- **Practitioners:** Rufus Peabody (X @RufusPeabody, *Bet The Process* podcast). Captain Jack Andrews / the Unabated podcast. Joseph Buchdahl (Pinnacle articles; *Squares & Sharps*; *Monte Carlo or Bust*). Miller & Davidow, *The Logic of Sports Betting*.
+- **Academic:**
+  - Uhrín et al. (2021), arXiv 2107.08827
+  - Hubáček & Šír, arXiv 2010.12508
+  - Hubáček, Šourek & Železný (2019)
+  - Walsh & Joshi (2024)
+  - Kaunitz et al.
+  - Bailey et al., "The Probability of Backtest Overfitting"
+  - Bailey & López de Prado, "The Deflated Sharpe Ratio"
+  - MacLean, Thorp & Ziemba (eds.), *The Kelly Capital Growth Investment Criterion*
+  - Whelan (2025), "On Optimal Betting Strategies With Multiple Mutually Exclusive Outcomes"
+- **Blogs:** Karl Whelan (karlwhelan.com/sportsbetting, including "The Truth about Closing Line Value"); the *aikido sports* Substack; *Networked*, "A view from the Pinnacle"; the Data Golf blog.
+- **Caution:** treat Medium and Instagram claims of ROI as anecdotes. Trust only timestamped, fully logged picks with CLV.
