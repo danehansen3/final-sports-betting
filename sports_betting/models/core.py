@@ -16,6 +16,7 @@ from sports_betting.models.linear import MarketLogit
 
 P_CLIP = (0.01, 0.99)
 MAX_MISSING = 0.5  # drop a feature if more than this share of training rows lack it
+MIN_MARKET_TRAIN = 500  # market-based models need at least this many training games with a market price
 
 
 @dataclass
@@ -40,7 +41,7 @@ class FittedModel:
             m = df["market_p_home"].to_numpy(dtype=float)
             p = np.full(len(df), np.nan)
             ok = ~np.isnan(m)
-            if ok.any():
+            if ok.any() and self.estimator is not None:
                 p[ok] = self.estimator.predict(df.loc[ok, self.features].to_numpy(dtype=float), m[ok])
         else:
             p = self.estimator.predict_proba(df[self.features].to_numpy(dtype=float))[:, 1]
@@ -60,6 +61,8 @@ def fit(spec: ModelSpec, train: pd.DataFrame, default_features: list[str]) -> Fi
         return FittedModel(spec, [])
     if spec.kind in ("anchored", "decorr"):
         train = train[train["market_p_home"].notna()]
+        if len(train) < MIN_MARKET_TRAIN:  # e.g. seasons before market prices exist: no model, no predictions
+            return FittedModel(spec, [])
         feats = usable_features(train, [c for c in (spec.features or default_features) if c != "market_p_home"])
         est = MarketLogit(anchored=spec.kind == "anchored", gamma=spec.params.get("gamma", 0.0),
                           l2=spec.params.get("l2", 50.0))

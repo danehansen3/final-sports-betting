@@ -220,3 +220,11 @@ def test_market_logit_gradient_and_anchoring():
     # with pure-noise features, the anchored model stays close to the market
     a = MarketLogit(anchored=True, l2=50.0).fit(X, y, market)
     assert np.abs(a.predict(X, market) - market).mean() < 0.04  # intercept absorbs sample noise
+
+
+def test_market_models_skip_windows_without_market(league):
+    games, boxes = league
+    ff = build_from_frames(games, boxes)  # synthetic league: no market prices at all
+    cfg = walkforward.WalkForwardConfig(start="2021-01-01", retrain_days=30, min_train_games=200)
+    preds = walkforward.walk_forward(ff, ModelSpec("anchored", "anchored"), cfg)
+    assert preds.empty  # no crash, no predictions

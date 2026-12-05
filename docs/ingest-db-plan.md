@@ -155,3 +155,17 @@ All jobs are idempotent (upsert on natural keys) and log to `raw.fetch_log`. A f
 - **launchd schedule:** `snapshot` fires every 5 min and the job decides whether it's due; `daily` runs at 06:00 local. Logs go to `data/logs/`.
 - **Raw archive:** roughly 12 MB/day gzipped at full cadence. Retention (`raw_retention_days`): endpoints that can be refetched (ESPN scoreboard/roster/summary, Kalshi market refresh) are pruned after 30 days by the daily job. Snapshot sources (props, injuries, current odds, Kalshi quotes) are kept forever. Pruned fetches keep their `raw.fetch_log` row with `storage_path = NULL`.
 - **First live run:** 100% of Kalshi markets matched to games (1,211), 100% of Kalshi player markets matched to players (749), and 100% of ESPN prop rows matched to players (1,658).
+
+## 10. Known data issues (from `sb qc`, 2026-12-04)
+- **ESPN 2017-18 team totals:** assists, steals, blocks, turnovers and fouls are wrong in about 99% of games
+  (assists off by about 18). Player lines are correct. stats.nba.com is the default box source, so models
+  are unaffected.
+- **ESPN has no box score** for about 13% of games in 2012-13 through 2017-18 (players listed with `--`).
+  stats.nba.com covers them.
+- **ESPN timestamp:** one game (PHX-GSW, 2020-03-01 12:30 UTC) has an implausible tip time. This affects GSW's
+  rest days for one game.
+- **Kalshi preseason:** 2 games on 2025-10-10 (BOS@TOR, ORL@PHI) settled opposite to ESPN's scores.
+  Preseason games aren't modeled.
+- **Sportsbook lines:** Pinnacle exists only for 2015-16. Other books are available from 2012-13. Labeled
+  open/close starts in 2022-23.
+- **Player matching:** 9 players have no ESPN id. 0.26% of stats.nba.com player-games have no matching ESPN line.
