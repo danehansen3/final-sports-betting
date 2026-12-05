@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     production_model: str = "hgb"
     bankroll: float = 1000.0
     predict_horizon_hours: int = 36
+    retrain_days: int = 7  # keep equal to the walk-forward cadence used to validate the model
 
     # Snapshot cadence (minutes) by time until the next tip-off.
     snapshot_every_far: int = 60  # next tip > 24h away (or none scheduled)

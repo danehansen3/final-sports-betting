@@ -19,6 +19,8 @@ from sports_betting.ingest.sources.espn.client import EspnClient
 from sports_betting.ingest.sources.espn.handlers import resolve_prop_players
 from sports_betting.ingest.sources.kalshi.client import KalshiClient
 from sports_betting.ingest.sources.kalshi.handlers import unsettled_tickers
+from sports_betting.live.predict import run_predict
+from sports_betting.models.registry import retrain_if_stale
 
 log = logging.getLogger(__name__)
 SPORT, LEAGUE = "basketball", "nba"
@@ -70,6 +72,8 @@ def run_daily(p: Pipeline, days_back: int = 2, days_ahead: int = 7) -> None:
             p.stats["props_players_backfilled"] = resolve_prop_players(s)
 
         step(p, "prune raw", lambda: p.prune_raw(get_settings().raw_retention_days, utcnow()))
+        step(p, "retrain model", lambda: p.stats.__setitem__(
+            "model_retrained", retrain_if_stale(get_settings().retrain_days)))
 
 
 def snapshot_plan(now: datetime) -> tuple[bool, int, datetime | None]:
@@ -124,6 +128,8 @@ def run_snapshot(p: Pipeline, force: bool = False) -> bool:
 
         with session_scope(p.sessions) as s:
             p.stats["props_players_backfilled"] = resolve_prop_players(s)
+        # Re-score upcoming games with the fresh injuries/quotes (no-op until a model is trained).
+        step(p, "predict", lambda: p.stats.__setitem__("proposals", len(run_predict())))
     return True
 
 

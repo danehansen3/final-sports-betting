@@ -3,6 +3,7 @@ The newest version is the production model unless one is explicitly promoted (mo
 
 import json
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 
 import joblib
@@ -49,3 +50,27 @@ def load_production(name: str) -> tuple[str, FittedModel] | None:
             return None
         version = versions[-1]
     return version, joblib.load(d / f"{version}.joblib")
+
+
+def latest_version_age_days(name: str) -> float | None:
+    d = models_dir() / name
+    versions = sorted(p.stem for p in d.glob("*.joblib")) if d.exists() else []
+    if not versions:
+        return None
+    trained = pd.Timestamp(datetime.strptime(versions[-1], "%Y%m%dT%H%M%SZ"), tz="UTC")
+    return (pd.Timestamp(utcnow()) - trained).total_seconds() / 86400
+
+
+def retrain_if_stale(retrain_days: int) -> str | None:
+    """Same cadence as WalkForwardConfig.retrain_days, so live models are as fresh as backtested ones.
+    Only retrains a model that already exists (the first one is trained deliberately with `sb train`)."""
+    from sports_betting.db.session import get_engine
+    from sports_betting.features.build import build_features
+    from sports_betting.models.core import DEFAULT_SPECS
+
+    name = get_settings().production_model
+    age = latest_version_age_days(name)
+    if age is None or age < retrain_days or (models_dir() / name / "PRODUCTION").exists():
+        return None  # nothing trained yet, still fresh, or a version is pinned on purpose
+    version, _ = train_production(build_features(get_engine()), DEFAULT_SPECS[name])
+    return version
