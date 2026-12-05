@@ -67,6 +67,7 @@ def run_daily(p: Pipeline, days_back: int = 2, days_ahead: int = 7) -> None:
         backfill.fill_kalshi_prop_candles(p)
         backfill.fill_polymarket(p)
         backfill.fill_polymarket_props(p)
+        backfill.fill_polymarket_prop_trades(p)
 
         with session_scope(p.sessions) as s:
             tickers = unsettled_tickers(s, utcnow())

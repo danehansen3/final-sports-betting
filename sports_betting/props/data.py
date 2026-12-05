@@ -86,21 +86,25 @@ def load_prop_markets(engine: Engine, minutes_before_tip: int = 60) -> pd.DataFr
 
 
 def load_poly_prop_prices(engine: Engine, minutes_before_tip: int = 60, max_age_hours: float = 3.0) -> pd.DataFrame:
-    """Polymarket's price for the same contract (player, stat, line) at the decision time: the last hourly
-    point at or before tip - minutes_before_tip, and no older than max_age_hours (stale prices on thin
-    alternate lines aren't a consensus). One row per (game_id, player_id, market_kind, line)."""
+    """Polymarket's price for the same contract (player, stat, line) at the decision time, from the fill
+    tape (5-minute trade candles): the VWAP of the last bucket that closed at or before
+    tip - minutes_before_tip, no older than max_age_hours. prices-history is not used: on these mostly
+    empty books it is the midpoint of the spread, not a price. Also poly_vol, the shares traded in the
+    window. One row per (game_id, player_id, market_kind, line)."""
     df = pd.read_sql(text("""
-        SELECT DISTINCT ON (m.id) m.game_id, m.player_id, m.market_kind, ceil(m.floor_strike)::int AS line,
-               c.price_close AS poly_p, c.period_end AS poly_at, g.scheduled_at
+        SELECT m.game_id, m.player_id, m.market_kind, ceil(m.floor_strike)::int AS line,
+               c.price_mean AS poly_p, c.period_end AS poly_at, c.volume
         FROM snap.exchange_market m
         JOIN game.game g ON g.id = m.game_id
-        JOIN snap.exchange_candle c ON c.market_id = m.id
+        JOIN snap.exchange_candle c ON c.market_id = m.id AND c.interval_min = 5
         WHERE m.venue = 'polymarket' AND m.market_kind = ANY(:kinds) AND m.player_id IS NOT NULL
           AND c.period_end <= g.scheduled_at - make_interval(mins => :mins)
           AND c.period_end >= g.scheduled_at - make_interval(mins => :mins) - make_interval(secs => :age)
-          AND c.price_close > 0 AND c.price_close < 1
-        ORDER BY m.id, c.period_end DESC"""),
+          AND c.volume > 0"""),
         engine, params={"kinds": list(STATS.values()), "mins": minutes_before_tip, "age": max_age_hours * 3600})
-    df["poly_p"] = df.poly_p.astype(float)
-    return (df.sort_values("poly_at").drop_duplicates(["game_id", "player_id", "market_kind", "line"], keep="last")
-            [["game_id", "player_id", "market_kind", "line", "poly_p"]])
+    df["poly_p"] = df.poly_p.astype(float).clip(0.005, 0.995)
+    df["volume"] = df.volume.astype(float)
+    keys = ["game_id", "player_id", "market_kind", "line"]
+    vol = df.groupby(keys).volume.sum().rename("poly_vol").reset_index()
+    last = df.sort_values("poly_at").drop_duplicates(keys, keep="last")[[*keys, "poly_p"]]
+    return last.merge(vol, on=keys)

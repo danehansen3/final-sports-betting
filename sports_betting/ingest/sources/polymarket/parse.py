@@ -108,3 +108,17 @@ def history_rows(data: dict) -> list[dict]:
     """prices-history -> [{period_end, price}] (Polymarket's 'p' is the outcome token's price)."""
     return [{"period_end": datetime.fromtimestamp(pt["t"], UTC), "price": dec(pt["p"])}
             for pt in data.get("history", [])]
+
+
+def trade_rows(data: dict) -> list[dict]:
+    """data-api v2 /trades -> [{at, yes_price, size}]: each fill expressed as the YES token's price
+    (a No fill at q is a Yes fill at 1 - q)."""
+    out = []
+    for t in data.get("data", []):
+        price, idx = t.get("price"), t.get("outcome_index")
+        if price is None or idx not in (0, 1):
+            continue
+        yes = float(price) if idx == 0 else 1.0 - float(price)
+        out.append({"at": datetime.fromtimestamp(int(t["timestamp"]), UTC), "yes_price": yes,
+                    "size": float(t.get("size") or 0.0)})
+    return out

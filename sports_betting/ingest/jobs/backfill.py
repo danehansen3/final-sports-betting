@@ -307,7 +307,30 @@ def fill_polymarket_props(p: Pipeline, history_hours: int = PROP_CANDLE_HOURS) -
     _progress("polymarket prop history", todo, history, p, every=1000)
 
 
+def fill_polymarket_prop_trades(p: Pipeline) -> None:
+    """The fill tape for settled Polymarket player O/U markets that traded. This, not prices-history, is
+    the Polymarket prop price: those books are mostly empty, so the history's midpoint is noise."""
+    poly = PolymarketClient(p, SPORT, LEAGUE)
+    todo = _rows("""
+        SELECT m.id, m.extra->>'condition_id'
+        FROM snap.exchange_market m JOIN game.game g ON g.id = m.game_id
+        WHERE m.venue='polymarket' AND m.market_kind LIKE 'player_%' AND m.result IS NOT NULL
+          AND m.player_id IS NOT NULL AND g.status_name = 'STATUS_FINAL' AND m.extra ? 'condition_id'
+          AND coalesce((m.extra->>'volume')::numeric, 0) > 0
+          AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='polymarket' AND f.endpoint='trades'
+                          AND f.status = 200 AND (f.ctx->>'market_id')::int = m.id)
+        ORDER BY g.scheduled_at""")
+
+    def trades(row):
+        for f in poly.trades(*row):
+            p.process(f)
+
+    log.info("polymarket prop trade tapes to fetch: %d", len(todo))
+    _progress("polymarket prop trades", todo, trades, p, every=1000)
+
+
 def backfill_polymarket(p: Pipeline) -> None:
     with job_run("backfill_polymarket", p):
         fill_polymarket(p)
         fill_polymarket_props(p)
+        fill_polymarket_prop_trades(p)

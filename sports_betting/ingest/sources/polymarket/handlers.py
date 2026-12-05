@@ -1,6 +1,9 @@
 """Polymarket NBA moneylines -> snap.exchange_market (one row per team), quotes and hourly prices.
 Stored in the same tables/shape as Kalshi so consensus and Kalshi prices are read by the same code."""
 
+from datetime import UTC, datetime
+from decimal import Decimal
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -104,3 +107,32 @@ def load_price_history(s: Session, f: Fetched) -> dict:
     upsert(s, ExchangeCandle, list(rows.values()), ["market_id", "interval_min", "period_end"],
            ["price_close", "fetch_id"])
     return {"candles": len(rows)}
+
+
+@handler("polymarket", "trades")
+def load_trades(s: Session, f: Fetched) -> dict:
+    """One page of fills -> 5-minute candles (YES-equivalent open/high/low/close, VWAP as price_mean, share
+    volume). A bucket split across two pages (markets with >1000 fills) keeps the later-processed page's
+    fills only; that bucket is the page's oldest, far from the pre-tip window that matters."""
+    mid, interval = f.ctx["market_id"], f.ctx["interval_min"]
+    buckets: dict = {}
+    for t in sorted(parse.trade_rows(f.data), key=lambda t: t["at"]):
+        secs = interval * 60
+        end = datetime.fromtimestamp((int(t["at"].timestamp()) // secs + 1) * secs, UTC)
+        buckets.setdefault(end, []).append(t)
+    rows = []
+    for end, ts in buckets.items():
+        px = [t["yes_price"] for t in ts]
+        vol = sum(t["size"] for t in ts)
+        vwap = sum(t["yes_price"] * t["size"] for t in ts) / vol if vol > 0 else px[-1]
+        rows.append({"market_id": mid, "interval_min": interval, "period_end": end,
+                     "price_open": dec4(px[0]), "price_high": dec4(max(px)), "price_low": dec4(min(px)),
+                     "price_close": dec4(px[-1]), "price_mean": dec4(vwap), "volume": round(vol, 2),
+                     "fetch_id": f.fetch_id})
+    upsert(s, ExchangeCandle, rows, ["market_id", "interval_min", "period_end"],
+           ["price_open", "price_high", "price_low", "price_close", "price_mean", "volume", "fetch_id"])
+    return {"trades": sum(len(v) for v in buckets.values()), "trade_candles": len(rows)}
+
+
+def dec4(x: float) -> Decimal:
+    return Decimal(str(round(min(max(x, 0.0), 1.0), 4)))

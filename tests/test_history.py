@@ -190,3 +190,31 @@ def test_polymarket_player_props_parse_and_link(session, make_fetched):
     m = session.scalars(select(ExchangeMarket).where(ExchangeMarket.ticker == "tatum-25pt5")).one()
     assert m.player_id == pid and m.market_kind == "player_pts" and m.floor_strike == Decimal("25.5")
     assert m.game_id == lookup(session, "game", "espn", "401909452") and m.strike_type == "greater"
+
+
+def test_polymarket_trades_become_yes_equivalent_candles(session, make_fetched):
+    """Polymarket prop prices come from the fill tape: a No fill at q is a Yes fill at 1 - q, and fills are
+    bucketed into 5-minute candles (close = last fill, mean = VWAP)."""
+    from sports_betting.ingest.sources.polymarket import handlers as poly
+
+    seed_nba(session)
+    espn.load_scoreboard(session, make_fetched("espn", "scoreboard", load_fixture("espn_scoreboard_20261205.json"), NBA, T0))
+    poly.load_events(session, make_fetched("polymarket", "events", load_fixture("polymarket_events_bosdet.json"),
+                                           {**NBA, "closed": False}, T0))
+    mid = session.scalars(select(ExchangeMarket.id).where(ExchangeMarket.venue == "polymarket")).first()
+    t = int(datetime(2026, 12, 5, 23, 1, tzinfo=UTC).timestamp())
+    data = {"data": [  # newest first, as the API returns them
+        {"timestamp": t + 400, "price": 0.40, "outcome_index": 1, "size": 100},  # No @ .40 = Yes @ .60
+        {"timestamp": t + 60, "price": 0.55, "outcome_index": 0, "size": 300},
+        {"timestamp": t, "price": 0.50, "outcome_index": 0, "size": 100},
+        {"timestamp": t + 10, "price": 0.5, "outcome_index": None, "size": 5}],  # malformed: skipped
+        "pagination": {"has_more": False}}
+    r = poly.load_trades(session, make_fetched("polymarket", "trades", data,
+                                               {**NBA, "market_id": mid, "interval_min": 5}, T0))
+    assert r == {"trades": 3, "trade_candles": 2}
+    c = session.scalars(select(ExchangeCandle).where(ExchangeCandle.market_id == mid, ExchangeCandle.interval_min == 5)
+                        .order_by(ExchangeCandle.period_end)).all()
+    assert [x.period_end for x in c] == [datetime(2026, 12, 5, 23, 5, tzinfo=UTC), datetime(2026, 12, 5, 23, 10, tzinfo=UTC)]
+    assert c[0].price_open == Decimal("0.5") and c[0].price_close == Decimal("0.55")
+    assert c[0].price_mean == Decimal("0.5375") and c[0].volume == Decimal(400)
+    assert c[1].price_close == Decimal("0.6")
