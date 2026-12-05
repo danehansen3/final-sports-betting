@@ -11,9 +11,10 @@ import pandas as pd
 from sports_betting.props.data import STATS
 
 M_HALFLIFE = 5.0  # games; roles and minutes change quickly
+M_SHORT_HALFLIFE = 2.0  # games; the latest role change (minutes trend = short vs long)
 RATE_HALFLIFE = 15.0  # games; per-minute production is more stable
 
-STATE_COLS = ["n_games", "m_proj", *(f"rate_{s}" for s in STATS), "last_game_at"]
+STATE_COLS = ["n_games", "m_proj", "m_short", *(f"rate_{s}" for s in STATS), "last_game_at"]
 
 
 def player_state(pg: pd.DataFrame) -> pd.DataFrame:
@@ -23,11 +24,13 @@ def player_state(pg: pd.DataFrame) -> pd.DataFrame:
     out = pg[["player_id", "game_id", "scheduled_at"]].copy()
     out["n_games"] = grp.cumcount() + 1
     out["m_proj"] = grp.minutes.transform(lambda x: x.ewm(halflife=M_HALFLIFE).mean())
+    out["m_short"] = grp.minutes.transform(lambda x: x.ewm(halflife=M_SHORT_HALFLIFE).mean())
     w_min = grp.minutes.transform(lambda x: x.ewm(halflife=RATE_HALFLIFE).mean())
     for s in STATS:
         # ratio of equally-weighted EWMs = minute-weighted per-minute rate (cameos barely move it)
         out[f"rate_{s}"] = grp[s].transform(lambda x: x.ewm(halflife=RATE_HALFLIFE).mean()) / w_min
     out["last_game_at"] = out.scheduled_at
+    out["last_team_id"] = pg.team_id
     return out.rename(columns={"scheduled_at": "state_at"}).drop(columns=["game_id"])
 
 

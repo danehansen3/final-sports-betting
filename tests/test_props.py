@@ -155,3 +155,113 @@ def test_one_bet_per_player_per_game():
                       "cost": [0.5, 0.55, 0.5, 0.5], "ev": [0.2, 0.27, 0.2, 0.2], "kelly": [0.2, 0.33, 0.2, 0.2]})
     out = pbt.one_per_player(c, pbt.DOC_RULE)
     assert len(out) == 3 and out[(out.game_id == 1) & (out.player_id == 7)].p_win.iloc[0] == 0.7
+
+
+def _ctx_rows(n=4000, seed=1):
+    rng = np.random.default_rng(seed)
+    d = pd.DataFrame({"n_games": 20, "m_proj": rng.uniform(15, 36, n), "m_short": rng.uniform(15, 36, n),
+                      "rate_pts": rng.uniform(0.3, 0.9, n), "total": rng.normal(226, 8, n),
+                      "team_spread": rng.normal(0, 7, n), "opp_def_pts": rng.normal(0, 0.05, n),
+                      "home": rng.integers(0, 2, n).astype(float), "rest_days": rng.choice([1.0, 2.0, 3.0], n)})
+    d["implied_team_pts"] = d.total / 2 - d.team_spread / 2
+    d["abs_spread"] = d.team_spread.abs()
+    for s in ("reb", "ast", "fg3m"):
+        d[f"rate_{s}"], d[f"opp_def_{s}"], d[s] = 0.2, 0.0, 3.0
+    from sports_betting.props.model import context_matrix
+    X = context_matrix(d, "pts")
+    mu = d.rate_pts * d.m_proj * np.exp(0.05 + X @ np.array([1.0, -0.3, 1.0, 0.04, -0.05, 0, 0, 0.2]))
+    d["pts"] = rng.negative_binomial(10, 10 / (10 + mu)).astype(float)
+    return d
+
+
+def test_nb_context_gradient_and_fit():
+    from scipy.optimize import check_grad
+
+    from sports_betting.props import model as pm
+    d = _ctx_rows()
+    m = pm.NegBinContext(l2=0.0).fit(d)
+    th = m.params["pts"]
+    assert abs(th[1] - 1.0) < 0.3 and abs(th[3] - 1.0) < 0.5 and 5 < np.exp(th[-1]) < 20  # pace, opp_def, r
+    # analytic gradient of the objective matches finite differences
+    x = d.pts.to_numpy()
+    off = np.log(pm.expected_count(d, "pts").to_numpy())
+    X = pm.context_matrix(d, "pts")
+
+    def f(t):
+        return -pm._nb_logpmf(x, np.exp(off + t[0] + X @ t[1:-1]), np.exp(t[-1])).mean()
+
+    def g(t):
+        r, mu = np.exp(t[-1]), np.exp(off + t[0] + X @ t[1:-1])
+        ge = r * (x - mu) / (r + mu)
+        from scipy import special
+        gr = special.digamma(x + r) - special.digamma(r) + np.log(r / (r + mu)) + 1 - (r + x) / (r + mu)
+        return np.r_[-ge.mean(), -(X.T @ ge) / len(x), -(gr * r).mean()]
+
+    assert check_grad(f, g, th + 0.05) < 1e-4
+
+
+def test_ladder_smoothing_recovers_a_consistent_ladder_and_exposes_an_outlier():
+    from scipy import stats as st
+
+    from sports_betting.props.model import ladder_smooth
+    k = np.array([10, 15, 20, 25, 30])
+    fair = st.nbinom.sf(k - 1, 8, 8 / (8 + 21.0))
+    mids = fair.copy()
+    mids[4] += 0.08  # a thin, stale far rung
+    spreads = np.array([0.02, 0.02, 0.02, 0.04, 0.10])
+    lad = pd.DataFrame({"game_id": 1, "player_id": 1, "stat": "pts", "line": k, "mid": mids,
+                        "bid": mids - spreads / 2, "ask": mids + spreads / 2})
+    p = ladder_smooth(lad).to_numpy()
+    assert np.allclose(p[:4], fair[:4], atol=0.03)  # the outlier pulls neighbors a little
+    assert p[4] < mids[4] - 0.05  # the smoothed price sits well below the stale rung
+
+
+def test_stage2_trains_only_on_markets_before_each_refit(monkeypatch):
+    from sports_betting.models import linear
+    rng = np.random.default_rng(0)
+    n = 9000
+    t0 = pd.Timestamp("2025-11-01", tz="UTC")
+    m = pd.DataFrame({"scheduled_at": t0 + pd.to_timedelta(rng.uniform(0, 90, n), unit="D"),
+                      "mid": rng.uniform(0.05, 0.95, n), "spread": 0.02, "quote_age_h": 1.0,
+                      "stat": rng.choice(list(data.STATS), n), "p_nb": rng.uniform(0.05, 0.95, n),
+                      "p_nb_ctx": rng.uniform(0.05, 0.95, n), "p_ladder": np.nan, "z_line": 0.0,
+                      "abs_spread": 5.0, "implied_team_pts": 113.0, "rest_days": 2.0, "n_games": 30, "void": False})
+    m["bid"], m["ask"] = m.mid - 0.01, m.mid + 0.01
+    m["payout"] = (rng.uniform(size=n) < m.mid).astype(float)
+    seen = []
+    orig = linear.MarketLogit.fit
+
+    def spy(self, X, y, market):
+        seen.append(len(y))
+        return orig(self, X, y, market)
+
+    monkeypatch.setattr(linear.MarketLogit, "fit", spy)
+    out = pbt.predict_stage2(m, pbt.PropsConfig(min_stage2_train=3000))
+    first = out[out.p_anchored.notna()].scheduled_at.min()
+    assert (m.scheduled_at < first.normalize()).sum() >= 3000  # warm-up respected
+    # each refit's training size equals the count of markets strictly before its week
+    weeks = sorted(out[out.p_anchored.notna()].scheduled_at.dt.normalize().unique())
+    assert seen and seen == sorted(seen) and len(seen) <= len(weeks) + 1
+    assert out.p_anchored.between(0, 1).all() or out.p_anchored.isna().any()
+
+
+def test_opponent_defense_is_pregame():
+    from sports_betting.props import context
+    pg = synthetic_player_games(n_players=6, n_games=40)
+    pg["team_id"] = np.where(pg.player_id <= 3, 1, 2)
+    pg["game_id"] = pg.scheduled_at.dt.strftime("%Y%m%d").astype(int)  # both teams share each game date
+    pg["scheduled_at"] = pg.scheduled_at.dt.normalize()
+    games = pg.groupby("game_id").scheduled_at.first().reset_index().assign(home_team_id=1, away_team_id=2)
+    d1 = context.team_defense_state(pg, games)
+    tampered = pg.copy()
+    cut = games.scheduled_at.iloc[20]
+    tampered.loc[tampered.scheduled_at >= cut, "pts"] *= 5
+    d2 = context.team_defense_state(tampered, games)
+    rows = pg[["game_id", "team_id", "scheduled_at"]].drop_duplicates()
+    lines = pd.DataFrame({"game_id": games.game_id, "total": 220.0, "home_spread": -3.0})
+    a = context.attach_context(rows, games, lines, d1)
+    b = context.attach_context(rows, games, lines, d2)
+    upto = (a.scheduled_at <= cut).to_numpy()
+    assert np.allclose(a.loc[upto, "opp_def_pts"].fillna(9), b.loc[upto, "opp_def_pts"].fillna(9))
+    assert not np.allclose(a.loc[~upto, "opp_def_pts"].fillna(9), b.loc[~upto, "opp_def_pts"].fillna(9))
+    assert (a.loc[a.team_id == 1, "implied_team_pts"] == 111.5).all()

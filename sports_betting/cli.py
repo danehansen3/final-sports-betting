@@ -58,10 +58,11 @@ def cmd_backfill(args) -> None:
 
 
 def cmd_props_backtest(args) -> None:
-    from sports_betting.props.backtest import PropsConfig, run_props_backtest
+    from sports_betting.props.backtest import MODELS, PropsConfig, run_props_backtest
 
+    models = tuple(args.models.split(",")) if args.models else MODELS
     run_props_backtest(PropsConfig(val_end=args.val_end, minutes_before_tip=args.minutes_before_tip,
-                                   train_seasons=args.train_seasons, max_spread=args.max_spread))
+                                   train_seasons=args.train_seasons, max_spread=args.max_spread), models)
 
 
 def cmd_qc(_args) -> None:
@@ -145,6 +146,7 @@ def main(argv: list[str] | None = None) -> None:
     pb.add_argument("--minutes-before-tip", type=int, default=60)
     pb.add_argument("--train-seasons", type=int, default=2)
     pb.add_argument("--max-spread", type=float, default=0.10)
+    pb.add_argument("--models", default=None, help="comma list; default all (nb,nb_ctx,ladder,anchored,hgb)")
     pb.set_defaults(fn=cmd_props_backtest)
     tr = sub.add_parser("train", help="fit a production model on all completed games")
     tr.add_argument("--model", default="hgb")

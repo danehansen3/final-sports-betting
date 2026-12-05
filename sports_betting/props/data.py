@@ -44,7 +44,7 @@ def load_prop_markets(engine: Engine, minutes_before_tip: int = 60) -> pd.DataFr
     """
     kinds = list(STATS.values())
     markets = pd.read_sql(text("""
-        SELECT m.id AS market_id, m.ticker, m.event_ticker, m.market_kind, m.game_id, m.player_id,
+        SELECT m.id AS market_id, m.ticker, m.event_ticker, m.market_kind, m.game_id, m.player_id, m.team_id,
                m.floor_strike, m.strike_type, m.open_time, m.result,
                (m.extra->>'settlement_value')::numeric AS settlement_value, g.scheduled_at, s.year AS season
         FROM snap.exchange_market m
