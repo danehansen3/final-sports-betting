@@ -169,3 +169,11 @@ All jobs are idempotent (upsert on natural keys) and log to `raw.fetch_log`. A f
 - **Sportsbook lines:** Pinnacle exists only for 2015-16. Other books are available from 2012-13. Labeled
   open/close starts in 2022-23.
 - **Player matching:** 9 players have no ESPN id. 0.26% of stats.nba.com player-games have no matching ESPN line.
+- **Kalshi candle formats (fixed 2026-12-05):** the live candlestick API names fields `close_dollars` and
+  `volume_fp`, while `/historical` uses `close` and `volume`. All 95k live-endpoint candles (Oct 2026 on) had
+  been stored with NULL prices. The parser now reads both formats, and the candles were replayed from raw.
+- **Kalshi player props:** history is available from 2025-11-19 (archived) and from Oct 2026 (live).
+  Kalshi also lists ladders *during* games; those are excluded (market `open_time` must be before the
+  decision time). Settlement disagrees with the box score (stat ≥ line) in about 0.01% of points markets and
+  0.14% of rebound markets (stat corrections or Kalshi errors). P&L uses Kalshi's settlement, and training
+  uses the box score. Markets for postponed games settle "no" and are excluded.

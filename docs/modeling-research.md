@@ -41,6 +41,28 @@ The consensus price (Polymarket, plus Novig once connected) is a **benchmark** t
 The ML model, trained on box-score and player data, is the strategy. The secondary meta-labeling model is
 postponed.
 
+## 0b. Player props (current focus, 2026-12-05)
+
+Benchmark: `sports_betting/props/` and `sb props-backtest`.
+- **Model:** for each player and stat (pts, reb, ast, 3pm), the count is negative binomial with mean
+  scale × EWM per-minute rate × EWM minutes, built from the player's own earlier games. The scale and
+  dispersion are fit by maximum likelihood on the prior two seasons of player-games, refit weekly. All lines
+  of a ladder are priced from one distribution, so the probabilities are monotone.
+- **Lookahead guards (each is tested):**
+  - Player state is attached with an as-of join that excludes exact matches, so a game never sees itself.
+  - The entry quote is the last hourly candle that closed at least 60 minutes before tip.
+  - Markets listed after the decision time (in-game ladders) are excluded.
+  - Each refit uses only player-games that tipped before it.
+  - w is fit on validation (2025-26) and then frozen for test (2026-27).
+- **Longshot-neutral rule (from §0):**
+  - Shrink toward the Kalshi mid. There is no Polymarket or Novig prop consensus yet.
+  - Require an edge of at least 2 points.
+  - Allow one bet per player per game.
+  - Rank by expected log growth; take the top 3 at ¼ Kelly.
+  - Report results by price bucket.
+  - The rules compared against it (EV-ranked, edge-ranked, and the naive EV% filter) are logged to
+    `data/backtests/trials_props.csv`.
+
 ## 1. Objective: maximize bankroll growth, but train on calibration
 
 There are three layers, and each is optimized separately:
@@ -104,3 +126,22 @@ There are three layers, and each is optimized separately:
   - Whelan (2025), "On Optimal Betting Strategies With Multiple Mutually Exclusive Outcomes"
 - **Blogs:** Karl Whelan (karlwhelan.com/sportsbetting, including "The Truth about Closing Line Value"); the *aikido sports* Substack; *Networked*, "A view from the Pinnacle"; the Data Golf blog.
 - **Caution:** treat Medium and Instagram claims of ROI as anecdotes. Trust only timestamped, fully logged picks with CLV.
+
+### Props benchmark result (preliminary, 2026-12-05, run `20261205T182111Z_props`)
+These results cover the 2026-27 season only, split into validation (Oct 21 – Nov 14) and test (Nov 15 on).
+The 2025-26 candles were still downloading.
+- **Log loss vs the Kalshi mid** (lower is better):
+
+  | Split | Model | Kalshi mid |
+  |---|---|---|
+  | Test | 0.494 | 0.479 |
+  | Validation | 0.499 | 0.480 |
+
+  The market wins on every stat and in every price bucket. The fitted shrink weight is w = 0, so the rule
+  places no bets, which is correct.
+- **The model's distributions are too wide.** It overrates longshots (it gives 9% where they hit 6%) and
+  underrates favorites (81% vs 86%). The Kalshi mid is well calibrated in the tails, so prop prices show no
+  favorite–longshot bias to exploit.
+- **Diagnostic (raw model, w = 1):** even growth ranking picked about 100% sub-20¢ contracts, because the
+  model's errors sit exactly in the tails. Shrinkage is the guard that matters. Next guards: a price band
+  and a dispersion fitted on the players Kalshi lists (rotation players, not the whole league).
