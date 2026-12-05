@@ -63,6 +63,37 @@ Benchmark: `sports_betting/props/` and `sb props-backtest`.
   - The rules compared against it (EV-ranked, edge-ranked, and the naive EV% filter) are logged to
     `data/backtests/trials_props.csv`.
 
+### Props research and model lineup (2026-12-05)
+**Research.** The public evidence is thin. There's practitioner advice and no peer-reviewed study of prop-market
+efficiency.
+- **Practitioners** agree on the projection stack: minutes first (rotation, blowout risk from the spread), then usage, then
+  pace and opponent. Injuries/usage are "the single most actionable edge," but books adjust fast.
+  Sources: OddsShopper, *How to make your own NBA projections*; DeucesCracked prop guide.
+- **Polymarket** lists over 30 prop markets per game, and props carry its largest trading volume (arXiv 2605.00864).
+- **Kalshi** lists props for about 50 players, with each threshold (each rung of the ladder) as its own order book (Front Office Sports; SI review).
+- **Sizing many bets at once:** recent work on Kelly sizing for many simultaneous bets finds that, at small edges, sizing each bet
+  with Kelly independently is close to the joint optimum (arXiv 2603.26620, 2604.24723). The daily
+  count and exposure caps are what matter.
+
+**Our hypotheses for where the edge can be**, given that box-score models alone lose to the market:
+1. **Ladder structure.** Thin, far rungs that are priced off the player's own ladder (`ladder`).
+2. **Cross-venue consensus.** The same contract on Polymarket vs Kalshi (`poly`). These are separate liquidity pools,
+   and nobody arbitrages them fee-free.
+3. **Learned corrections to the market** from where the models disagree with it, plus market microstructure:
+   spread, quote age, and price level (`anchored`, `hgb`).
+4. **Decision timing.** Results so far: Kalshi lists props on game day only. 6 hours before tip is slightly less
+   sharp than 60 minutes before.
+5. **Information timing (not yet testable).** Injury and lineup news vs quote updates, from the 5-minute snapshots.
+6. **Maker vs taker (not yet testable).** Posting limit orders avoids the taker fee and earns the spread, but
+   backtesting needs fills that hourly candles can't show.
+
+**Allocation variants** are logged per model in `data/backtests/trials_props_v2.csv`, with the git commit:
+- growth-ranked top 3 (the §0 rule)
+- growth-ranked top 10 at 20% daily exposure
+- growth top 3 restricted to contracts priced 20–85¢
+- edge-ranked
+- the naive EV% rule
+
 ## 1. Objective: maximize bankroll growth, but train on calibration
 
 There are three layers, and each is optimized separately:
