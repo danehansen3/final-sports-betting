@@ -39,6 +39,8 @@ def load_prop_markets(engine: Engine, minutes_before_tip: int = 60) -> pd.DataFr
       * only markets listed before the decision time (Kalshi also opens ladders during the game);
       * entry quote = the last hourly candle that *closed* at or before the decision time;
       * close quote (for CLV) = the last candle closing at or before tip.
+    Kalshi's archive labels these ladders strike_type 'structured', the live API 'greater'; both settle YES iff
+    stat >= ceil(floor_strike) (checked against box scores: 99.9% agree for both).
     Settlement: payout per YES contract = Kalshi settlement value (1, 0, or a 'fair price' when the player
     never took the court), falling back to the yes/no result.
     """
@@ -51,7 +53,7 @@ def load_prop_markets(engine: Engine, minutes_before_tip: int = 60) -> pd.DataFr
         JOIN game.game g ON g.id = m.game_id
         JOIN ref.season s ON s.id = g.season_id
         WHERE m.venue = 'kalshi' AND m.market_kind = ANY(:kinds) AND m.player_id IS NOT NULL
-          AND m.strike_type = 'greater' AND m.floor_strike IS NOT NULL AND g.status_name = 'STATUS_FINAL'
+          AND m.strike_type IN ('greater', 'structured') AND m.floor_strike IS NOT NULL AND g.status_name = 'STATUS_FINAL'
           AND m.open_time <= g.scheduled_at - make_interval(mins => :mins)"""),
         engine, params={"kinds": kinds, "mins": minutes_before_tip})
     if markets.empty:

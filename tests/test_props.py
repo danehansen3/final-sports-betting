@@ -95,10 +95,10 @@ def test_prop_markets_only_use_quotes_known_before_the_decision(session, engine)
     session.flush()
     pid = entities.upsert_player(session, lid, "espn", "1", "Test Player")
 
-    def market(ticker, opened, result="yes", sv="1.0000"):
+    def market(ticker, opened, result="yes", sv="1.0000", strike_type="greater"):
         m = ExchangeMarket(venue="kalshi", ticker=ticker, event_ticker="KXNBAPTS-26JAN09DETBOS",
                            series_ticker="KXNBAPTS", market_kind="player_pts", game_id=game.id, player_id=pid,
-                           strike_type="greater", floor_strike=Decimal("19.5"), open_time=opened, result=result,
+                           strike_type=strike_type, floor_strike=Decimal("19.5"), open_time=opened, result=result,
                            extra={"settlement_value": sv}, first_seen_at=opened, updated_at=opened)
         session.add(m)
         session.flush()
@@ -106,7 +106,8 @@ def test_prop_markets_only_use_quotes_known_before_the_decision(session, engine)
 
     pre = market("PRE-20", tip - timedelta(days=1))
     market("INGAME-20", tip + timedelta(minutes=40))  # listed during the game: never a candidate
-    void = market("VOID-20", tip - timedelta(days=1), result="no", sv="0.4300")  # player never took the court
+    void = market("VOID-20", tip - timedelta(days=1), result="no", sv="0.4300",
+                  strike_type="structured")  # the archive's label for the same ladder contract  # player never took the court
     for mk, base in ((pre, 0.40), (void, 0.30)):
         for hours_before, bump in ((3, 0.0), (1.5, 0.05), (0.5, 0.20), (0, 0.30)):  # last two after the decision
             session.add(ExchangeCandle(market_id=mk.id, interval_min=60, period_end=tip - timedelta(hours=hours_before),

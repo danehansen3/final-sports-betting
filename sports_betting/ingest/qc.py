@@ -95,7 +95,7 @@ WITH m AS (
          (m.extra->>'settlement_value')::numeric AS sv
   FROM snap.exchange_market m JOIN game.game g ON g.id = m.game_id
   WHERE m.venue = 'kalshi' AND m.market_kind IN ('player_pts', 'player_reb', 'player_ast', 'player_3pm')
-    AND m.result IN ('yes', 'no') AND m.strike_type = 'greater' AND g.status_name = 'STATUS_FINAL'),
+    AND m.result IN ('yes', 'no') AND m.strike_type IN ('greater', 'structured') AND g.status_name = 'STATUS_FINAL'),
 b AS (
   SELECT DISTINCT ON (game_id, player_id) game_id, player_id, pts, oreb + dreb AS reb, ast, fg3m
   FROM game.player_box WHERE NOT did_not_play AND minutes > 0
