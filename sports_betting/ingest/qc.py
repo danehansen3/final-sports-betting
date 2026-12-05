@@ -90,8 +90,15 @@ WHERE m.venue = 'kalshi' AND m.market_kind = 'game_winner' AND m.result IN ('yes
 """
 
 ORPHANS = """
-SELECT count(*) AS games_without_espn_id FROM game.game g WHERE NOT EXISTS (
-  SELECT 1 FROM ref.external_id x WHERE x.entity_type='game' AND x.source='espn' AND x.entity_id=g.id)
+SELECT
+  (SELECT count(*) FROM game.game g WHERE NOT EXISTS (
+     SELECT 1 FROM ref.external_id x WHERE x.entity_type='game' AND x.source='espn' AND x.entity_id=g.id))
+     AS games_without_espn_id,
+  (SELECT count(*) FROM (
+     SELECT team, (scheduled_at AT TIME ZONE 'America/New_York')::date
+     FROM (SELECT scheduled_at, unnest(ARRAY[home_team_id, away_team_id]) AS team FROM game.game
+           WHERE status_name NOT IN ('STATUS_POSTPONED', 'STATUS_CANCELED')) t
+     GROUP BY 1, 2 HAVING count(*) > 1) x) AS team_days_with_two_games
 """
 
 SECTIONS = [

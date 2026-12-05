@@ -9,7 +9,7 @@ NAMING = {
     "pk": "pk_%(table_name)s",
 }
 
-SCHEMAS = ("raw", "ref", "game", "snap")
+SCHEMAS = ("raw", "ref", "game", "snap", "model")
 
 
 class Base(DeclarativeBase):

@@ -1,5 +1,6 @@
 from sports_betting.db.models.base import SCHEMAS, Base
 from sports_betting.db.models.game import BookLine, Game, PlayerBox, TeamBox
+from sports_betting.db.models.model import Prediction, Proposal
 from sports_betting.db.models.raw import FetchLog, JobRun
 from sports_betting.db.models.ref import ExternalId, League, Player, Season, Team, Venue
 from sports_betting.db.models.snap import (
@@ -27,7 +28,9 @@ __all__ = [
     "League",
     "Player",
     "PlayerBox",
+    "Prediction",
     "PropSnapshot",
+    "Proposal",
     "Season",
     "Team",
     "TeamBox",

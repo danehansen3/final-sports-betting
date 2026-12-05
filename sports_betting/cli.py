@@ -59,6 +59,36 @@ def cmd_qc(_args) -> None:
     print_qc()
 
 
+def cmd_backtest(args) -> None:
+    from sports_betting.backtest.betting import SizingConfig
+    from sports_betting.backtest.run import run_backtest
+    from sports_betting.backtest.walkforward import WalkForwardConfig
+
+    wf = WalkForwardConfig(start=args.start, end=args.end, retrain_days=args.retrain_days,
+                           train_seasons=args.train_seasons)
+    sizing = SizingConfig(kelly_fraction=args.kelly, min_edge=args.min_edge)
+    run_backtest(args.models.split(","), wf, sizing, args.minutes_before_tip)
+
+
+def cmd_train(args) -> None:
+    from sports_betting.db.session import get_engine
+    from sports_betting.features.build import build_features
+    from sports_betting.models.core import DEFAULT_SPECS
+    from sports_betting.models.registry import promote, train_production
+
+    version, path = train_production(build_features(get_engine()), DEFAULT_SPECS[args.model])
+    if args.promote:
+        promote(args.model, version)
+    print(f"trained {args.model} {version} -> {path}")
+
+
+def cmd_predict(_args) -> None:
+    from sports_betting.live.predict import run_predict
+
+    out = run_predict()
+    print(out.to_string(index=False) if not out.empty else "nothing to propose")
+
+
 def cmd_status(_args) -> None:
     from sports_betting.ingest.status import print_status
 
@@ -88,6 +118,21 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--kinds", default="TP", help="nba-stats: T=team logs, P=player logs")
     b.set_defaults(fn=cmd_backfill)
     sub.add_parser("qc", help="data quality report (Phase 5)").set_defaults(fn=cmd_qc)
+    bt = sub.add_parser("backtest", help="walk-forward backtest + betting simulation")
+    bt.add_argument("--models", default="elo,logreg,hgb,market")
+    bt.add_argument("--start", default="2011-10-01")
+    bt.add_argument("--end", default=None)
+    bt.add_argument("--retrain-days", type=int, default=7)
+    bt.add_argument("--train-seasons", type=int, default=None)
+    bt.add_argument("--kelly", type=float, default=0.25)
+    bt.add_argument("--min-edge", type=float, default=0.02)
+    bt.add_argument("--minutes-before-tip", type=int, default=60)
+    bt.set_defaults(fn=cmd_backtest)
+    tr = sub.add_parser("train", help="fit a production model on all completed games")
+    tr.add_argument("--model", default="hgb")
+    tr.add_argument("--promote", action="store_true", help="pin this version as production")
+    tr.set_defaults(fn=cmd_train)
+    sub.add_parser("predict", help="score upcoming games and propose Kalshi bets").set_defaults(fn=cmd_predict)
     sub.add_parser("status", help="recent jobs and today's coverage").set_defaults(fn=cmd_status)
 
     args = ap.parse_args(argv)

@@ -52,6 +52,11 @@ class Settings(BaseSettings):
         "KXNBABLK": "player_blk",
     }
 
+    # Live prediction / proposals (paper until an execution module exists)
+    production_model: str = "hgb"
+    bankroll: float = 1000.0
+    predict_horizon_hours: int = 36
+
     # Snapshot cadence (minutes) by time until the next tip-off.
     snapshot_every_far: int = 60  # next tip > 24h away (or none scheduled)
     snapshot_every_day: int = 30  # next tip within 24h
