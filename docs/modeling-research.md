@@ -12,6 +12,30 @@ Every day:
 4. Stake each at **¼ Kelly**, capped at **3% of bankroll**.
 5. Every proposal comes with one line of rationale, e.g. *"BOS to win: model 62%, price 55c + 1.7c fee = 56.7c → EV +9.3%, stake $25"*.
 
+### Ranking bets fairly across favorites and longshots (to implement with the betting logic)
+
+EV% = edge ÷ price, so a cheap contract shows a huge EV% for the same edge in points. A model error at an
+11¢ contract also looks like ~9% EV per point of error, vs ~1.5% at 65¢.
+
+Worked example (¼ Kelly, Kalshi fee included):
+
+| | Favorite 70% @ 65¢ | Coin flip 55% @ 50¢ | Longshot 15% @ 11¢ |
+|---|---|---|---|
+| Edge (points) | 3.4 | 3.3 | 3.3 |
+| EV % | 5.1 | 6.3 | 28.4 |
+| Expected log growth | 0.115% | 0.093% | 0.226% |
+| ¼ Kelly stake | 2.55% | 1.68% | 0.94% |
+
+If the probability is right, the longshot really is a good bet; even log growth ranks it first. The risk is
+model error in the tails (plus the market's favorite–longshot bias), so the fix goes into the probability:
+
+1. **Shrink toward the consensus:** p_used = p_consensus + w·(p_model − p_consensus), with w fitted on validation.
+2. **Filter on edge in points:** p_used − cost ≥ 2 points (not EV%).
+3. **Rank by expected log growth at the stake we'd actually place.** The rationale line shows it.
+4. **Validate the ranking choice:** compare EV vs growth vs edge/uncertainty on the validation period, by price
+   bucket. Check calibration in the tails. Log each variant as a trial. If longshots consistently lose CLV, add a
+   price band (e.g. 20¢–85¢).
+
 The consensus price (Polymarket, plus Novig once connected) is a **benchmark** the model must beat, an
 **input** the model learns to correct, and a **baseline** rule-based strategy. It is not the strategy itself.
 The ML model, trained on box-score and player data, is the strategy. The secondary meta-labeling model is
