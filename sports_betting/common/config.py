@@ -53,7 +53,10 @@ class Settings(BaseSettings):
     }
 
     # Live prediction / proposals (paper until an execution module exists)
-    production_model: str = "hgb"
+    production_model: str = "logreg"
+    # Proposals stay off until a model beats the market in walk-forward (log loss and CLV). Predictions
+    # are still recorded so live accuracy can be tracked against the market.
+    proposals_enabled: bool = False
     bankroll: float = 1000.0
     predict_horizon_hours: int = 36
     retrain_days: int = 7  # keep equal to the walk-forward cadence used to validate the model

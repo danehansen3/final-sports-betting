@@ -59,6 +59,10 @@ def run_predict(sizing: SizingConfig | None = None, max_quote_age_min: int = 45)
             s.flush()
             pred_ids[r.game_id] = p.id
 
+    if not st.proposals_enabled:
+        log.info("predicted %d games; proposals disabled (SB_PROPOSALS_ENABLED)", len(upcoming))
+        return pd.DataFrame()
+
     quotes = pd.read_sql(LATEST_QUOTES, engine, params={"games": upcoming.game_id.tolist()})
     quotes["observed_at"] = pd.to_datetime(quotes.observed_at, utc=True)
     quotes = quotes[(quotes.status == "active") & quotes.yes_ask.notna()
