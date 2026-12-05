@@ -127,3 +127,46 @@ def test_top_n_by_ev_and_kelly_stakes():
     d1 = sim[sim.bet_day == "d1"]
     assert d1.pnl.sum() == pytest.approx(-6.0 + 5.0)  # loss loses stake; win at cost .5 profits stake
     assert sim[sim.bet_day == "d2"].bankroll_before.iloc[0] == pytest.approx(99.0)
+
+
+def synthetic_player_boxes(games, players_per_team=8, seed=2):
+    rng = np.random.default_rng(seed)
+    rows = []
+    for g in games.itertuples():
+        for team in (g.home_team_id, g.away_team_id):
+            for k in range(players_per_team):
+                if rng.random() < 0.1:  # sits out
+                    continue
+                pid = team * 100 + k
+                rows.append(dict(game_id=g.game_id, player_id=pid, team_id=team, minutes=float(rng.integers(10, 38)),
+                                 gmsc=float(rng.normal(10 - k, 4))))
+    return pd.DataFrame(rows)
+
+
+def test_availability_is_pregame_and_injuries_only_affect_live_games(league):
+    from sports_betting.features import players
+
+    games, _ = league
+    pbox = synthetic_player_boxes(games)
+    full = players.availability_features(games, pbox)
+    # changing a game's own box must not change that game's rotation value (pre-game state only)
+    gid = int(games.game_id.iloc[400])
+    tweaked = pbox.copy()
+    tweaked.loc[tweaked.game_id == gid, "gmsc"] += 50
+    again = players.availability_features(games, tweaked)
+    pd.testing.assert_frame_equal(full[full.game_id == gid][["rot_value"]].reset_index(drop=True),
+                                  again[again.game_id == gid][["rot_value"]].reset_index(drop=True))
+
+    # live game (not final): the injury report removes value; historical games ignore it
+    live = games.copy()
+    last = live.game_id == live.game_id.max()
+    live.loc[last, "final"] = False
+    team = int(live.loc[last, "home_team_id"].iloc[0])
+    star = team * 100  # player k=0 has the highest production
+    base = players.availability_features(live, pbox[pbox.game_id != live.game_id.max()])
+    hurt = players.availability_features(live, pbox[pbox.game_id != live.game_id.max()], {star: 1.0})
+    b = base[(base.game_id == live.game_id.max()) & (base.team_id == team)].iloc[0]
+    h = hurt[(hurt.game_id == live.game_id.max()) & (hurt.team_id == team)].iloc[0]
+    assert b.missing_value == 0 and h.missing_value > 0 and h.avail_value < b.avail_value
+    hist = players.availability_features(games, pbox, {star: 1.0})
+    pd.testing.assert_frame_equal(full, hist)  # injury report never touches final games

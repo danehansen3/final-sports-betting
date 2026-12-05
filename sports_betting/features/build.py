@@ -7,7 +7,7 @@ from datetime import datetime
 import pandas as pd
 from sqlalchemy import Engine
 
-from sports_betting.features import data
+from sports_betting.features import data, players
 from sports_betting.features.elo import compute_elo
 from sports_betting.features.team import TEAM_FEATURES, rolling_features, team_game_rows
 
@@ -26,7 +26,8 @@ class FeatureFrame:
     feature_cols: list[str]
 
 
-def build_from_frames(games: pd.DataFrame, boxes: pd.DataFrame, market: pd.DataFrame | None = None) -> FeatureFrame:
+def build_from_frames(games: pd.DataFrame, boxes: pd.DataFrame, market: pd.DataFrame | None = None,
+                      pbox: pd.DataFrame | None = None, out_prob: dict[int, float] | None = None) -> FeatureFrame:
     rows = rolling_features(team_game_rows(games, boxes))
     keep = ["game_id", "team_id", *TEAM_FEATURES, "prev_final", "site_elev"]
     home = rows[rows.is_home][keep].rename(columns={c: f"h_{c}" for c in keep if c != "game_id"})
@@ -51,12 +52,19 @@ def build_from_frames(games: pd.DataFrame, boxes: pd.DataFrame, market: pd.DataF
     else:
         g = g.assign(market_p_home=float("nan"), market_book=None)
 
+    extra_cols: list[str] = []
+    if pbox is not None and not pbox.empty:
+        avail = players.game_level(games, players.availability_features(games, pbox, out_prob))
+        g = g.merge(avail, on="game_id", how="left")
+        extra_cols = players.GAME_FEATURES
+
     feature_cols = [
         "elo_diff", "elo_p_home", "home_court", "playoffs", "away_altitude",
         *(f"d_{c}" for c in DIFF_FEATURES),
         "h_ewm_net", "a_ewm_net", "h_games_played", "a_games_played",
         "h_std_net_home", "a_std_net_away", "h_split_edge", "a_split_edge", "h_games_home", "a_games_away",
         "h_b2b", "a_b2b", "h_rest_days", "a_rest_days", "a_travel_km", "a_tz_shift",
+        *extra_cols,
     ]
     return FeatureFrame(g.sort_values(["scheduled_at", "game_id"]).reset_index(drop=True), feature_cols)
 
@@ -67,10 +75,13 @@ def build_features(engine: Engine, as_of: datetime | None = None,
     reproducing exactly what was knowable then (used by parity tests and point-in-time replays)."""
     games = data.load_games(engine)
     boxes = data.load_team_boxes(engine, box_sources)
+    pbox = players.load_player_boxes(engine, box_sources)
     if as_of is not None:
         games, boxes = hide_after(games, boxes, as_of)
+        pbox = pbox[pbox.game_id.isin(boxes.game_id)]
     market = data.load_market_probs(engine) if with_market else None
-    return build_from_frames(games, boxes, market)
+    out_prob = players.load_injury_status(engine)  # only affects games that aren't final (live)
+    return build_from_frames(games, boxes, market, pbox, out_prob)
 
 
 def hide_after(games: pd.DataFrame, boxes: pd.DataFrame, as_of: datetime) -> tuple[pd.DataFrame, pd.DataFrame]:
