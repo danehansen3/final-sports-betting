@@ -149,6 +149,12 @@ def stage2_features(m: pd.DataFrame) -> pd.DataFrame:
         "d_poly": (pd.Series(_lg(m.p_poly), index=m.index) - lm).where(m.p_poly.notna(), 0.0),
         "has_poly": m.p_poly.notna().astype(float),
         "z_line": m.z_line,
+        # price path to the decision quote (has the market been absorbing news?)
+        "move_open": pd.Series(lm - _lg(m.open_mid), index=m.index).where(m.open_mid.notna(), 0.0),
+        "move_3h": pd.Series(lm - _lg(m.mid_3h), index=m.index).where(m.mid_3h.notna(), 0.0),
+        "has_3h": m.mid_3h.notna().astype(float),
+        "log_volume": np.log1p(m.cum_volume.fillna(0.0)),
+        "listed_h": m.listed_h.fillna(0.0).clip(upper=48),
         "spread": m.spread,
         "quote_age_h": m.quote_age_h.clip(upper=48),
         "abs_spread": m.abs_spread,

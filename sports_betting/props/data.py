@@ -57,7 +57,8 @@ def load_prop_markets(engine: Engine, minutes_before_tip: int = 60) -> pd.DataFr
     if markets.empty:
         return markets
     candles = pd.read_sql(text("""
-        SELECT c.market_id, c.period_end, c.yes_bid_close AS bid, c.yes_ask_close AS ask, c.price_close
+        SELECT c.market_id, c.period_end, c.yes_bid_close AS bid, c.yes_ask_close AS ask, c.price_close,
+               c.volume
         FROM snap.exchange_candle c JOIN snap.exchange_market m ON m.id = c.market_id
         JOIN game.game g ON g.id = m.game_id
         WHERE m.venue = 'kalshi' AND m.market_kind = ANY(:kinds) AND c.period_end <= g.scheduled_at"""),
@@ -65,7 +66,7 @@ def load_prop_markets(engine: Engine, minutes_before_tip: int = 60) -> pd.DataFr
     for c in ("scheduled_at", "open_time"):
         markets[c] = pd.to_datetime(markets[c], utc=True)
     candles["period_end"] = pd.to_datetime(candles.period_end, utc=True)
-    for c in ("bid", "ask", "price_close"):
+    for c in ("bid", "ask", "price_close", "volume"):
         candles[c] = candles[c].astype(float)
     candles = candles.merge(markets[["market_id", "scheduled_at"]], on="market_id")
     decision = candles.scheduled_at - pd.Timedelta(minutes=minutes_before_tip)
@@ -75,6 +76,7 @@ def load_prop_markets(engine: Engine, minutes_before_tip: int = 60) -> pd.DataFr
              [["market_id", "bid", "ask", "price_close"]]
              .rename(columns={"bid": "close_bid", "ask": "close_ask", "price_close": "close_last"}))
     m = markets.merge(entry, on="market_id").merge(close, on="market_id", how="left")
+    m = m.merge(price_path(candles[candles.period_end <= decision], minutes_before_tip), on="market_id", how="left")
     m["stat"] = m.market_kind.map(KIND_TO_STAT)
     m["line"] = np.ceil(m.floor_strike.astype(float)).astype(int)  # "20+" (floor 19.5): YES iff stat >= 20
     sv = m.settlement_value.astype(float)
@@ -83,6 +85,23 @@ def load_prop_markets(engine: Engine, minutes_before_tip: int = 60) -> pd.DataFr
     m["mid"] = (m.bid + m.ask) / 2
     m["close_mid"] = (m.close_bid + m.close_ask) / 2
     return m.drop(columns=["settlement_value"]).sort_values(["scheduled_at", "market_id"]).reset_index(drop=True)
+
+
+def price_path(pre: pd.DataFrame, minutes_before_tip: int) -> pd.DataFrame:
+    """How the market got to its decision-time quote, from candles closed at or before the decision only:
+    open_mid (first two-sided quote), mid_3h (last two-sided quote >= 3h before the decision), cum_volume
+    (contracts traded so far) and listed_h (hours from the first quote to the decision)."""
+    two = pre[(pre.bid > 0) & (pre.ask < 1) & (pre.ask > pre.bid)].sort_values("period_end")
+    two = two.assign(mid=(two.bid + two.ask) / 2)
+    decision = two.scheduled_at - pd.Timedelta(minutes=minutes_before_tip)
+    first = two.groupby("market_id").head(1).set_index("market_id")
+    out = pd.DataFrame({"open_mid": first.mid,
+                        "listed_h": (first.scheduled_at - pd.Timedelta(minutes=minutes_before_tip)
+                                     - first.period_end).dt.total_seconds() / 3600})
+    early = two[two.period_end <= decision - pd.Timedelta(hours=3)]
+    out["mid_3h"] = early.groupby("market_id").mid.last()
+    out["cum_volume"] = pre.groupby("market_id").volume.sum()
+    return out.reset_index()
 
 
 def load_poly_prop_prices(engine: Engine, minutes_before_tip: int = 60, max_age_hours: float = 3.0) -> pd.DataFrame:

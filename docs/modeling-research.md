@@ -55,7 +55,8 @@ Benchmark: `sports_betting/props/` and `sb props-backtest`.
   - Each refit uses only player-games that tipped before it.
   - w is fit on validation (2025-26) and then frozen for test (2026-27).
 - **Longshot-neutral rule (from §0):**
-  - Shrink toward the Kalshi mid. There is no Polymarket or Novig prop consensus yet.
+  - Shrink toward the Kalshi mid. Polymarket prop prices exist (fill tape, below) but cover only
+  traded contracts. There is no Novig consensus yet.
   - Require an edge of at least 2 points.
   - Allow one bet per player per game.
   - Rank by expected log growth; take the top 3 at ¼ Kelly.
@@ -79,6 +80,12 @@ efficiency.
 1. **Ladder structure.** Thin, far rungs that are priced off the player's own ladder (`ladder`).
 2. **Cross-venue consensus.** The same contract on Polymarket vs Kalshi (`poly`). These are separate liquidity pools,
    and nobody arbitrages them fee-free.
+   **Data lesson (2026-12-05):** Polymarket's `prices-history` for props is the midpoint of a mostly
+   empty book, not a traded price. Example: Adebayo 18.5 points, 2026-11-29. The history showed 0.33,
+   but every pre-tip fill printed at 0.56, against Kalshi's ≈0.53. Using it made `poly` lose badly
+   (mean 0.34 vs Kalshi mid 0.48 and hit rate 0.48). The `poly` price now comes from the fill tape:
+   data-api v2 `/trades`, stored as 5-minute candles (`interval_min=5`), using the VWAP of the last
+   bucket that closed before the decision. Prop fills cluster in the final hour before tip.
 3. **Learned corrections to the market** from where the models disagree with it, plus market microstructure:
    spread, quote age, and price level (`anchored`, `hgb`).
 4. **Decision timing.** Results so far: Kalshi lists props on game day only. 6 hours before tip is slightly less

@@ -112,7 +112,7 @@ def test_prop_markets_only_use_quotes_known_before_the_decision(session, engine)
             session.add(ExchangeCandle(market_id=mk.id, interval_min=60, period_end=tip - timedelta(hours=hours_before),
                                        yes_bid_close=Decimal(f"{base + bump:.2f}"),
                                        yes_ask_close=Decimal(f"{base + bump + 0.02:.2f}"),
-                                       price_close=Decimal(f"{base + bump + 0.01:.2f}")))
+                                       price_close=Decimal(f"{base + bump + 0.01:.2f}"), volume=Decimal(10)))
     session.commit()
 
     m = data.load_prop_markets(engine, minutes_before_tip=60).set_index("ticker")
@@ -123,6 +123,9 @@ def test_prop_markets_only_use_quotes_known_before_the_decision(session, engine)
     assert (row.close_bid, row.close_ask) == pytest.approx((0.70, 0.72))  # CLV reference: last candle by tip
     assert row.line == 20 and row.stat == "pts" and row.payout == 1.0 and not row.void
     assert m.loc["VOID-20"].void and m.loc["VOID-20"].payout == pytest.approx(0.43)
+    # price path: only the two candles closed by the decision count
+    assert row.open_mid == pytest.approx(0.41) and row.cum_volume == 20 and row.listed_h == pytest.approx(2.0)
+    assert np.isnan(row.mid_3h)  # no quote 3h before the decision
 
 
 def test_log_growth_matches_the_worked_example_and_points_filter():
@@ -225,7 +228,8 @@ def test_stage2_trains_only_on_markets_before_each_refit(monkeypatch):
                       "mid": rng.uniform(0.05, 0.95, n), "spread": 0.02, "quote_age_h": 1.0,
                       "stat": rng.choice(list(data.STATS), n), "p_nb": rng.uniform(0.05, 0.95, n),
                       "p_nb_ctx": rng.uniform(0.05, 0.95, n), "p_ladder": np.nan, "p_poly": np.nan, "z_line": 0.0,
-                      "abs_spread": 5.0, "implied_team_pts": 113.0, "rest_days": 2.0, "n_games": 30, "void": False})
+                      "abs_spread": 5.0, "implied_team_pts": 113.0, "rest_days": 2.0, "n_games": 30, "void": False,
+                      "open_mid": np.nan, "mid_3h": np.nan, "cum_volume": np.nan, "listed_h": np.nan})
     m["bid"], m["ask"] = m.mid - 0.01, m.mid + 0.01
     m["payout"] = (rng.uniform(size=n) < m.mid).astype(float)
     seen = []
