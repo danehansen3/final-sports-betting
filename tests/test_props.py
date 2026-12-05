@@ -224,7 +224,7 @@ def test_stage2_trains_only_on_markets_before_each_refit(monkeypatch):
     m = pd.DataFrame({"scheduled_at": t0 + pd.to_timedelta(rng.uniform(0, 90, n), unit="D"),
                       "mid": rng.uniform(0.05, 0.95, n), "spread": 0.02, "quote_age_h": 1.0,
                       "stat": rng.choice(list(data.STATS), n), "p_nb": rng.uniform(0.05, 0.95, n),
-                      "p_nb_ctx": rng.uniform(0.05, 0.95, n), "p_ladder": np.nan, "z_line": 0.0,
+                      "p_nb_ctx": rng.uniform(0.05, 0.95, n), "p_ladder": np.nan, "p_poly": np.nan, "z_line": 0.0,
                       "abs_spread": 5.0, "implied_team_pts": 113.0, "rest_days": 2.0, "n_games": 30, "void": False})
     m["bid"], m["ask"] = m.mid - 0.01, m.mid + 0.01
     m["payout"] = (rng.uniform(size=n) < m.mid).astype(float)

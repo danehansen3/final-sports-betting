@@ -10,6 +10,8 @@ Models (all probabilities for "player records k+ of stat"):
             minutes trend; a negative-binomial regression refit weekly on player-games
   ladder    market only: one smooth distribution fitted to the player's whole Kalshi ladder; finds rungs
             priced off their own ladder (stale or thin books)
+  poly      consensus: Polymarket's price for the identical contract (same player, stat and line), when it
+            traded within 3 hours of the decision time
   anchored  logit(p) = logit(mid) + learned corrections from the disagreements above and market features
   hgb       gradient-boosted classifier on the same features plus the market price
 Stage-2 models (anchored, hgb) train only on markets settled before each weekly refit, using stage-1
@@ -45,7 +47,7 @@ from sports_betting.props.model import NegBinContext, NegBinProps, ladder_smooth
 log = logging.getLogger(__name__)
 
 PRICE_BUCKETS = [0, 0.10, 0.20, 0.35, 0.65, 0.80, 0.90, 1.0]
-MODELS = ("nb", "nb_ctx", "ladder", "anchored", "hgb")
+MODELS = ("nb", "nb_ctx", "ladder", "poly", "anchored", "hgb")
 
 
 @dataclass(frozen=True)
@@ -94,7 +96,9 @@ def build_dataset(engine, cfg: PropsConfig) -> tuple[pd.DataFrame, pd.DataFrame]
     markets["spread"] = markets.ask - markets.bid
     decision = markets.scheduled_at - pd.Timedelta(minutes=cfg.minutes_before_tip)
     markets["quote_age_h"] = (decision - markets.quote_at).dt.total_seconds() / 3600
-    return train_rows, markets.reset_index(drop=True)
+    markets = markets.merge(data.load_poly_prop_prices(engine, cfg.minutes_before_tip),
+                            on=["game_id", "player_id", "market_kind", "line"], how="left")
+    return train_rows, markets.rename(columns={"poly_p": "p_poly"}).reset_index(drop=True)
 
 
 # --- stage 1: player-game models, weekly walk-forward ---------------------------------------------
@@ -142,6 +146,8 @@ def stage2_features(m: pd.DataFrame) -> pd.DataFrame:
         "d_ctx": _lg(m.p_nb_ctx) - lm,
         "d_ladder": (pd.Series(_lg(m.p_ladder), index=m.index) - lm).where(m.p_ladder.notna(), 0.0),
         "has_ladder": m.p_ladder.notna().astype(float),
+        "d_poly": (pd.Series(_lg(m.p_poly), index=m.index) - lm).where(m.p_poly.notna(), 0.0),
+        "has_poly": m.p_poly.notna().astype(float),
         "z_line": m.z_line,
         "spread": m.spread,
         "quote_age_h": m.quote_age_h.clip(upper=48),
@@ -264,19 +270,20 @@ def run_props_backtest(cfg: PropsConfig | None = None, models: tuple[str, ...] =
     preds["mid_bucket"] = pd.cut(preds.mid, PRICE_BUCKETS)
     preds.to_csv(out_dir / "preds.csv", index=False)
 
-    # One common scored set for every model: settled, not voided, two-sided quote within the spread cap,
-    # and every model has a prediction (so log losses are comparable).
-    pcols = [f"p_{m}" for m in models]
-    quotable = preds[(preds.spread <= cfg.max_spread)].dropna(subset=pcols)
-    scored = quotable[~quotable.void & (quotable.bid > 0) & (quotable.ask < 1)].assign(y=lambda d: d.payout)
-    report: dict = {"git": sha, "markets_scored": len(scored), "models": {}}
+    # Scored set per model: settled, not voided, two-sided quote within the spread cap, and the model has a
+    # prediction. Model and market log loss are always computed on the same rows; models with partial
+    # coverage (poly: only contracts Polymarket also trades) are compared on their own subset.
+    all_quotable = preds[preds.spread <= cfg.max_spread]
+    report: dict = {"git": sha, "models": {}}
     trials = []
     for model in models:
         p = f"p_{model}"
+        quotable = all_quotable.dropna(subset=[p])
+        scored = quotable[~quotable.void & (quotable.bid > 0) & (quotable.ask < 1)].assign(y=lambda d: d.payout)
         val = scored[scored.split == "validation"]
         grid = {w: log_loss(val.y, (val.mid + w * (val[p] - val.mid)).clip(0.001, 0.999), labels=[0, 1])
-                for w in cfg.shrink_grid}
-        w = min(grid, key=grid.get) if len(val) else 0.0
+                for w in cfg.shrink_grid} if len(val) else {}
+        w = min(grid, key=grid.get) if grid else 0.0  # no validation coverage -> trust the market
         used = quotable.assign(p_used=(quotable.mid + w * (quotable[p] - quotable.mid)).clip(0.001, 0.999))
         res = {"shrink_w": w}
         for split in ("validation", "test"):
@@ -314,9 +321,10 @@ def run_props_backtest(cfg: PropsConfig | None = None, models: tuple[str, ...] =
     (out_dir / "summary.json").write_text(json.dumps(report, indent=2, default=float))
 
     pd.set_option("display.width", 200)
-    print(f"\n=== {run} (git {sha}) ===  scored markets: {len(scored)}")
+    print(f"\n=== {run} (git {sha}) ===")
     for model, r in report["models"].items():
-        lls = "  ".join(f"{k.removesuffix('_ll')}: model {v['model']:.4f} shrunk {v['shrunk']:.4f} market {v['market']:.4f}"
+        lls = "  ".join(f"{k.removesuffix('_ll')} (n={v['markets']}): model {v['model']:.4f} shrunk {v['shrunk']:.4f} "
+                        f"market {v['market']:.4f}"
                         for k, v in r.items() if k.endswith("_ll"))
         print(f"{model:9s} w={r['shrink_w']:.2f}  {lls}")
     cols = ["model", "split", "variant", "bets", "roi", "final_bankroll", "max_drawdown", "avg_clv", "clv_ci_lo",

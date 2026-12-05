@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from sports_betting.db.models import ExchangeCandle, ExchangeMarket, ExchangeQuoteSnapshot, ExternalId, Game
-from sports_betting.db.repo import append_if_changed, upsert
+from sports_betting.db.repo import MAX_PARAMS, append_if_changed, upsert
 from sports_betting.ingest.pipeline import Fetched, handler
 from sports_betting.ingest.resolve import entities
 from sports_betting.ingest.resolve.ids import league_id, link, lookup
@@ -17,16 +17,23 @@ _LINKS = ("game_id", "team_id", "player_id")
 
 
 def upsert_markets(s: Session, rows: list[dict]) -> dict[str, int]:
+    """Insert/refresh markets; batched under Postgres's 65,535 bind-parameter limit (a Polymarket events
+    page with props holds tens of thousands of markets). Duplicate tickers in one call: last one wins."""
     if not rows:
         return {}
-    stmt = pg_insert(ExchangeMarket).values(rows)
-    set_ = {c: stmt.excluded[c] for c in _MUTABLE}
-    set_.update({c: func.coalesce(stmt.excluded[c], getattr(ExchangeMarket, c)) for c in _LINKS if c in rows[0]})
-    s.execute(stmt.on_conflict_do_update(index_elements=["venue", "ticker"], set_=set_))
-    return dict(s.execute(
-        select(ExchangeMarket.ticker, ExchangeMarket.id)
-        .where(ExchangeMarket.venue == rows[0]["venue"], ExchangeMarket.ticker.in_([r["ticker"] for r in rows]))
-    ).all())
+    rows = list({r["ticker"]: r for r in rows}.values())
+    batch = max(1, MAX_PARAMS // len(rows[0]))
+    for i in range(0, len(rows), batch):
+        stmt = pg_insert(ExchangeMarket).values(rows[i:i + batch])
+        set_ = {c: stmt.excluded[c] for c in _MUTABLE}
+        set_.update({c: func.coalesce(stmt.excluded[c], getattr(ExchangeMarket, c)) for c in _LINKS if c in rows[0]})
+        s.execute(stmt.on_conflict_do_update(index_elements=["venue", "ticker"], set_=set_))
+    ids: dict[str, int] = {}
+    tickers = [r["ticker"] for r in rows]
+    for i in range(0, len(tickers), 20_000):
+        ids.update(s.execute(select(ExchangeMarket.ticker, ExchangeMarket.id).where(
+            ExchangeMarket.venue == rows[0]["venue"], ExchangeMarket.ticker.in_(tickers[i:i + 20_000]))).all())
+    return ids
 
 
 def _kalshi_codes(s: Session) -> set[str]:
