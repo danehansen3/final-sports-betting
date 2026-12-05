@@ -206,7 +206,7 @@ def test_market_logit_gradient_and_anchoring():
         import sports_betting.models.linear as lin
         real_minimize = lin.minimize
 
-        def spy(fun, x0, **kw):
+        def spy(fun, x0, captured=captured, theta0=theta0, real_minimize=real_minimize, **kw):
             captured["grad"] = fun(theta0)[1]
             return real_minimize(fun, x0, **kw)
 
