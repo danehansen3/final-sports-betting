@@ -58,7 +58,7 @@ def team_defense_state(pg: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     for s in STATS:
         team = grp[f"per240_{s}"].transform(lambda x: x.ewm(halflife=DEF_HALFLIFE).mean())
         league = allowed[f"per240_{s}"].ewm(halflife=LEAGUE_HALFLIFE).mean()
-        out[f"opp_def_{s}"] = np.log(team / league)
+        out[f"opp_def_{s}"] = np.log(np.clip(team / league, 0.2, 5.0))
     out["def_games"] = grp.cumcount() + 1
     return out.rename(columns={"scheduled_at": "def_at"}).drop(columns="game_id")
 

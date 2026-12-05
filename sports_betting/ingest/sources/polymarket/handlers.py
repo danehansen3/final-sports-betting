@@ -18,7 +18,7 @@ from sports_betting.ingest.sources.polymarket import parse
 def load_events(s: Session, f: Fetched) -> dict:
     lid = league_id(s, f.ctx["sport"], f.ctx["league"])
     by_name = {n.lower(): i for n, i in s.execute(select(Team.name, Team.id).where(Team.league_id == lid))}
-    market_rows, quotes, unmatched = [], {}, 0
+    market_rows, quotes, unmatched, unmatched_players = [], {}, 0, 0
     for ev in f.data.get("events", []):
         codes = parse.slug_codes(ev.get("slug", ""))
         outcomes = parse.moneyline_outcomes(ev)
@@ -52,6 +52,9 @@ def load_events(s: Session, f: Fetched) -> dict:
                 quotes[o["ticker"]] = {k: o[k] for k in ("yes_bid", "yes_ask", "last_price", "volume")} | {
                     "status": "active", "no_bid": None, "no_ask": None, "yes_bid_size": None,
                     "yes_ask_size": None, "volume_24h": None, "open_interest": o["liquidity"]}
+        props, n_unmatched_props = _prop_markets(s, lid, ev, game_id, team_ids, state, f, quotes)
+        market_rows += props
+        unmatched_players += n_unmatched_props
     ids = upsert_markets(s, market_rows)
     q_rows = [{"market_id": ids[t], **q} for t, q in quotes.items()]
     res = append_if_changed(
@@ -59,7 +62,37 @@ def load_events(s: Session, f: Fetched) -> dict:
         compare=("status", "yes_bid", "yes_ask", "last_price", "volume"),
         scope=ExchangeQuoteSnapshot.market_id.in_([r["market_id"] for r in q_rows]),
         observed_at=f.fetched_at, fetch_id=f.fetch_id, tombstones=False)
-    return {"markets": len(market_rows), "quotes_inserted": res["inserted"], "unmatched_game_events": unmatched}
+    return {"markets": len(market_rows), "quotes_inserted": res["inserted"], "unmatched_game_events": unmatched,
+            "unmatched_prop_players": unmatched_players}
+
+
+def _prop_markets(s: Session, lid: int, ev: dict, game_id: int | None, team_ids: set, state: str | None,
+                  f: Fetched, quotes: dict) -> tuple[list[dict], int]:
+    """Player O/U markets of a game event, linked to the player by name (on either team)."""
+    rows, unmatched, cache = [], 0, {}
+    for o in parse.prop_rows(ev):
+        name = o["player_name"]
+        if name not in cache:
+            hits = {entities.match_player_by_name(s, lid, name, t) for t in team_ids if t} - {None}
+            cache[name] = hits.pop() if len(hits) == 1 else None
+        unmatched += cache[name] is None
+        rows.append({
+            "venue": "polymarket", "ticker": o["ticker"], "event_ticker": ev["slug"], "series_ticker": "nba",
+            "market_kind": o["market_kind"], "title": o["question"], "yes_sub_title": name,
+            "strike_type": "greater", "floor_strike": o["line"], "cap_strike": None,
+            "status": "closed" if o["closed"] else "active", "result": o["result"],
+            "open_time": None, "close_time": o["game_start"], "rules_primary": None,
+            "extra": {"token_id": o["token_id"], "condition_id": o["condition_id"], "outcome_index": 0,
+                      "settlement_value": str(o["settlement_value"]) if o["settlement_value"] is not None else None,
+                      "volume": str(o["volume"]) if o["volume"] is not None else None},
+            "first_seen_at": f.fetched_at, "updated_at": f.fetched_at,
+            "game_id": game_id, "team_id": None, "player_id": cache[name],
+        })
+        if not o["closed"] and state in (None, "pre") and o["yes_ask"] is not None:
+            quotes[o["ticker"]] = {k: o[k] for k in ("yes_bid", "yes_ask", "last_price", "volume")} | {
+                "status": "active", "no_bid": None, "no_ask": None, "yes_bid_size": None,
+                "yes_ask_size": None, "volume_24h": None, "open_interest": o["liquidity"]}
+    return rows, unmatched
 
 
 @handler("polymarket", "price_history")

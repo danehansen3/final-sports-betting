@@ -282,6 +282,32 @@ def fill_polymarket(p: Pipeline, history_hours: int = 72) -> None:
     _progress("polymarket history", todo, history, p, every=500)
 
 
+def fill_polymarket_props(p: Pipeline, history_hours: int = PROP_CANDLE_HOURS) -> None:
+    """Hourly pre-tip prices for settled Polymarket player O/U markets that traded at all. Most alternate
+    lines never trade (empty history), so markets with zero lifetime volume are skipped."""
+    poly = PolymarketClient(p, SPORT, LEAGUE)
+    todo = _rows("""
+        SELECT m.id, m.extra->>'token_id', extract(epoch FROM g.scheduled_at)::bigint
+        FROM snap.exchange_market m JOIN game.game g ON g.id = m.game_id
+        WHERE m.venue='polymarket' AND m.market_kind LIKE 'player_%' AND m.result IS NOT NULL
+          AND m.player_id IS NOT NULL AND g.status_name = 'STATUS_FINAL'
+          AND coalesce((m.extra->>'volume')::numeric, 0) > 0
+          AND NOT EXISTS (SELECT 1 FROM snap.exchange_candle c WHERE c.market_id = m.id)
+          AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='polymarket' AND f.endpoint='price_history'
+                          AND f.status = 200 AND (f.ctx->>'market_id')::int = m.id)
+        ORDER BY g.scheduled_at""")
+
+    def history(row):
+        mid, token, tip = row
+        f = poly.price_history(mid, token, tip - history_hours * 3600, tip)
+        if f is not None:
+            p.process(f)
+
+    log.info("polymarket prop price histories to fetch: %d", len(todo))
+    _progress("polymarket prop history", todo, history, p, every=1000)
+
+
 def backfill_polymarket(p: Pipeline) -> None:
     with job_run("backfill_polymarket", p):
         fill_polymarket(p)
+        fill_polymarket_props(p)

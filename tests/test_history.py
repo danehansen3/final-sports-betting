@@ -1,5 +1,6 @@
 """Phase 3-4 loaders: box scores (ESPN + stats.nba.com), historical lines, Kalshi history."""
 
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -148,3 +149,44 @@ def test_summary_without_stats_yields_no_team_box():
     box = espn_parse.parse_summary_box(load_fixture("espn_summary_no_team_stats.json"))
     assert box["teams"] == []
     assert box["players"] and all(p["did_not_play"] for p in box["players"])
+
+
+def _prop(slug, name, line, prices, closed, bid=None, ask=None, kind="points"):
+    return {"slug": slug, "sportsMarketType": kind, "question": f"{name}: Points O/U {line}", "line": line,
+            "outcomes": '["Yes", "No"]', "outcomePrices": json.dumps(prices), "clobTokenIds": '["111", "222"]',
+            "closed": closed, "bestBid": bid, "bestAsk": ask, "volumeNum": 120.5,
+            "gameStartTime": "2026-12-06 00:30:00+00"}
+
+
+def test_polymarket_player_props_parse_and_link(session, make_fetched):
+    import copy
+
+    from sports_betting.db.models import Player
+    from sports_betting.ingest.resolve import entities
+    from sports_betting.ingest.resolve.ids import league_id
+    from sports_betting.ingest.sources.polymarket import handlers as poly
+    from sports_betting.ingest.sources.polymarket import parse as poly_parse
+
+    ev = {"slug": "nba-bos-det-2026-12-05", "markets": [
+        _prop("tatum-25pt5", "Jayson Tatum", 25.5, ["1", "0"], True),
+        _prop("tatum-30pt5", "Jayson Tatum", 30.5, ["0.5", "0.5"], True),
+        _prop("nobody-10pt5", "Nobody Known", 10.5, ["0.4", "0.6"], False, bid=0.38, ask=0.42),
+        {"slug": "spread", "sportsMarketType": "spreads", "question": "Spread: X (-2.5)", "line": -2.5}]}
+    rows = {r["ticker"]: r for r in poly_parse.prop_rows(ev)}
+    assert set(rows) == {"tatum-25pt5", "tatum-30pt5", "nobody-10pt5"}
+    assert rows["tatum-25pt5"]["result"] == "yes" and rows["tatum-25pt5"]["line"] == Decimal("25.5")
+    assert rows["tatum-30pt5"]["result"] == "void" and rows["nobody-10pt5"]["result"] is None
+    assert rows["tatum-25pt5"]["token_id"] == "111" and rows["tatum-25pt5"]["market_kind"] == "player_pts"
+
+    seed_nba(session)
+    espn.load_scoreboard(session, make_fetched("espn", "scoreboard", load_fixture("espn_scoreboard_20261205.json"), NBA, T0))
+    lid = league_id(session, "basketball", "nba")
+    pid = entities.upsert_player(session, lid, "espn", "4065648", "Jayson Tatum")
+    session.get(Player, pid).team_id = lookup(session, "team", "kalshi", "BOS")
+    data = copy.deepcopy(load_fixture("polymarket_events_bosdet.json"))
+    data["events"][0]["markets"] += ev["markets"][:3]
+    r = poly.load_events(session, make_fetched("polymarket", "events", data, {**NBA, "closed": False}, T0))
+    assert r["unmatched_prop_players"] == 1  # "Nobody Known"
+    m = session.scalars(select(ExchangeMarket).where(ExchangeMarket.ticker == "tatum-25pt5")).one()
+    assert m.player_id == pid and m.market_kind == "player_pts" and m.floor_strike == Decimal("25.5")
+    assert m.game_id == lookup(session, "game", "espn", "401909452") and m.strike_type == "greater"

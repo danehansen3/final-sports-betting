@@ -73,6 +73,37 @@ def moneyline_outcomes(event: dict) -> list[dict]:
     return out
 
 
+PROP_KINDS = {"points": "player_pts", "rebounds": "player_reb", "assists": "player_ast", "threes": "player_3pm"}
+
+
+def prop_rows(event: dict) -> list[dict]:
+    """Player O/U markets ("Jayson Tatum: Points O/U 25.5"), one row per market priced on the Yes (over)
+    token, shaped like Kalshi's "k+" rungs: Yes iff stat > line, i.e. floor_strike = line, 'greater'.
+    Settlement value is the Yes token's final price (1/0, or 0.5-ish when voided)."""
+    out = []
+    for m in event.get("markets", []):
+        kind = PROP_KINDS.get(m.get("sportsMarketType"))
+        q = m.get("question") or ""
+        tokens = json.loads(m.get("clobTokenIds") or "[]")
+        if not kind or ":" not in q or m.get("line") is None or len(tokens) != 2:
+            continue
+        prices = json.loads(m.get("outcomePrices") or "[]")
+        closed = bool(m.get("closed"))
+        settle = dec(prices[0]) if closed and prices else None
+        result = None
+        if settle is not None:
+            result = "yes" if settle == 1 else "no" if settle == 0 else "void"
+        out.append({
+            "ticker": m["slug"], "market_kind": kind, "player_name": q.split(":", 1)[0].strip(),
+            "line": dec(m["line"]), "token_id": tokens[0], "condition_id": m.get("conditionId"),
+            "game_start": _game_start(m), "closed": closed, "result": result, "settlement_value": settle,
+            "yes_bid": dec(m.get("bestBid")), "yes_ask": dec(m.get("bestAsk")),
+            "last_price": dec(m.get("lastTradePrice")), "volume": dec(m.get("volumeNum")),
+            "liquidity": dec(m.get("liquidityNum")), "question": q,
+        })
+    return out
+
+
 def history_rows(data: dict) -> list[dict]:
     """prices-history -> [{period_end, price}] (Polymarket's 'p' is the outcome token's price)."""
     return [{"period_end": datetime.fromtimestamp(pt["t"], UTC), "price": dec(pt["p"])}
