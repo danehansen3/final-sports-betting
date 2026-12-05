@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from sports_betting.common.timeutil import et_day_bounds, utcnow
@@ -98,3 +98,18 @@ def ensure_player(session: Session, league_id: int, source: str, key: str | int,
     if pid is not None:
         return pid
     return upsert_player(session, league_id, source, key, full_name, team_id=team_id)
+
+
+def find_game_near(session: Session, league_id: int, when: datetime, team_ids: set[int],
+                   max_days: int = 3) -> int | None:
+    """Nearest game between the two teams within max_days of `when` (for rescheduled games whose
+    market keeps the original date)."""
+    a, b = sorted(team_ids)
+    return session.scalar(
+        select(Game.id).where(
+            Game.league_id == league_id,
+            Game.scheduled_at.between(when - timedelta(days=max_days), when + timedelta(days=max_days)),
+            ((Game.home_team_id == a) & (Game.away_team_id == b)) | ((Game.home_team_id == b) & (Game.away_team_id == a)),
+            Game.status_name.not_in(("STATUS_POSTPONED", "STATUS_CANCELED")),
+        ).order_by(func.abs(func.extract("epoch", Game.scheduled_at - when))).limit(1)
+    )

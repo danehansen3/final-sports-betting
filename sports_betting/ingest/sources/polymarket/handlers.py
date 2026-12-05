@@ -26,7 +26,11 @@ def load_events(s: Session, f: Fetched) -> dict:
             continue
         team_ids = {lookup(s, "team", "kalshi", c) for c in codes}  # Kalshi links are NBA tricodes
         start = outcomes[0]["game_start"]
-        game_id = entities.find_game(s, lid, et_date(start), team_ids) if start and None not in team_ids else None
+        game_id = None
+        if start and None not in team_ids:
+            game_id = entities.find_game(s, lid, et_date(start), team_ids)
+            if game_id is None and any(o["result"] for o in outcomes):  # settled but rescheduled
+                game_id = entities.find_game_near(s, lid, start, team_ids)
         unmatched += game_id is None
         state = s.scalar(select(Game.state).where(Game.id == game_id)) if game_id else None
         for o in outcomes:
