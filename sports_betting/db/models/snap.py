@@ -174,3 +174,23 @@ class ExchangeCandle(Base):
     volume: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
     open_interest: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
     fetch_id: Mapped[int | None] = mapped_column(ForeignKey("raw.fetch_log.id"))
+
+
+class ExchangeTrade(Base):
+    """Individual exchange fills (Kalshi trade tape). taker_side is the side the aggressor bought: 'yes'
+    means a resting YES-sell (or NO-bid) was lifted, 'no' means a resting YES bid was hit. Used to
+    backtest resting (maker) orders: who would have filled us, at what price, and what happened next."""
+
+    __tablename__ = "exchange_trade"
+    __table_args__ = (
+        Index("ix_exchange_trade_market_time", "market_id", "traded_at"),
+        {"schema": "snap"},
+    )
+
+    trade_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    market_id: Mapped[int] = mapped_column(ForeignKey("snap.exchange_market.id"))
+    traded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    yes_price: Mapped[Decimal] = mapped_column(Numeric(6, 4))
+    count: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    taker_side: Mapped[str] = mapped_column(String(3))
+    fetch_id: Mapped[int | None] = mapped_column(ForeignKey("raw.fetch_log.id"))

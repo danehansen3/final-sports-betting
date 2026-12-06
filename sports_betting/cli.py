@@ -53,6 +53,9 @@ def cmd_backfill(args) -> None:
     elif args.target == "polymarket-trades":
         with job_run("backfill_polymarket_trades", p):
             backfill.fill_polymarket_prop_trades(p)
+    elif args.target == "kalshi-trades":
+        with job_run("backfill_kalshi_trades", p):
+            backfill.fill_kalshi_prop_trades(p)
     elif args.target == "kalshi-props":
         backfill.backfill_kalshi_props(p)
     else:
@@ -127,7 +130,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--all", action="store_true", help="replay all, not just pending/failed")
     r.set_defaults(fn=cmd_replay)
     b = sub.add_parser("backfill", help="historical backfill (resumable)")
-    b.add_argument("target", choices=["espn", "nba-stats", "kalshi", "kalshi-props", "polymarket", "polymarket-trades"])
+    b.add_argument("target", choices=["espn", "nba-stats", "kalshi", "kalshi-props", "polymarket", "polymarket-trades", "kalshi-trades"])
     b.add_argument("--from", dest="from_year", type=int, default=2009, help="ESPN season year (2009 = 2008-09)")
     b.add_argument("--to", dest="to_year", type=int, default=2027)
     b.add_argument("--kinds", default="TP", help="nba-stats: T=team logs, P=player logs")

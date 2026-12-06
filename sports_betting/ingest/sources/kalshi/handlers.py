@@ -4,7 +4,14 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from sports_betting.db.models import ExchangeCandle, ExchangeMarket, ExchangeQuoteSnapshot, ExternalId, Game
+from sports_betting.db.models import (
+    ExchangeCandle,
+    ExchangeMarket,
+    ExchangeQuoteSnapshot,
+    ExchangeTrade,
+    ExternalId,
+    Game,
+)
 from sports_betting.db.repo import MAX_PARAMS, append_if_changed, upsert
 from sports_betting.ingest.pipeline import Fetched, handler
 from sports_betting.ingest.resolve import entities
@@ -188,3 +195,12 @@ def load_event_candles(s: Session, f: Fetched) -> dict:
         if ticker in ids:
             n += _upsert_candles(s, ids[ticker], f.ctx["interval_min"], candles, f.fetch_id)
     return {"candles": n, "unknown_markets": sum(t not in ids for t in tickers)}
+
+
+@handler("kalshi", "trades")
+def load_trades(s: Session, f: Fetched) -> dict:
+    rows = [{**r, "market_id": f.ctx["market_id"], "fetch_id": f.fetch_id} for r in parse.trade_rows(f.data)]
+    rows = list({r["trade_id"]: r for r in rows}.values())
+    for i in range(0, len(rows), 5000):
+        upsert(s, ExchangeTrade, rows[i:i + 5000], ["trade_id"], ["yes_price", "count", "taker_side", "fetch_id"])
+    return {"trades": len(rows)}

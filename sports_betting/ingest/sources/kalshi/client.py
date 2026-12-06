@@ -57,6 +57,22 @@ class KalshiClient:
                             {**self._ctx, "market_id": market_id, "ticker": ticker, "interval_min": interval_min},
                             ok_statuses=frozenset({200, 404}))
 
+    def trades(self, market_id: int, ticker: str, historical: bool, min_ts: int, max_ts: int) -> Iterator[Fetched]:
+        """The fill tape for one market in [min_ts, max_ts], cursor-paged (archived markets live under
+        /historical/trades)."""
+        path = "historical/trades" if historical else "markets/trades"
+        cursor = None
+        while True:
+            query = {"ticker": ticker, "min_ts": min_ts, "max_ts": max_ts, "limit": 1000}
+            if cursor:
+                query["cursor"] = cursor
+            f = self.p.fetch(self.source, "trades", f"{self.base}/{path}", query,
+                             {**self._ctx, "market_id": market_id, "ticker": ticker})
+            yield f
+            cursor = f.data.get("cursor")
+            if not cursor or not f.data.get("trades"):
+                return
+
     def event_candles(self, event_ticker: str, series_ticker: str, start_ts: int, end_ts: int,
                       interval_min: int = 60) -> Iterator[Fetched]:
         """Candles for every market of a (live, not yet archived) event in one request. Kalshi caps the

@@ -113,3 +113,16 @@ def candle_row(c: dict) -> dict:
         "volume": _field(c, "volume", "fp"),
         "open_interest": _field(c, "open_interest", "fp"),
     }
+
+
+def trade_rows(data: dict) -> list[dict]:
+    """/markets/trades or /historical/trades -> rows for snap.exchange_trade (YES price; the taker's side)."""
+    out = []
+    for t in data.get("trades", []):
+        price = _field(t, "yes_price", "dollars")
+        side = t.get("taker_side")
+        if price is None or side not in ("yes", "no") or not t.get("trade_id"):
+            continue
+        out.append({"trade_id": t["trade_id"], "traded_at": parse_iso(t["created_time"]), "yes_price": price,
+                    "count": _field(t, "count", "fp") or 0, "taker_side": side})
+    return out

@@ -244,6 +244,32 @@ def fill_kalshi_prop_candles(p: Pipeline, series: tuple[str, ...] = tuple(PROP_S
     _progress("kalshi prop market candles", archived, one_market, p, every=1000)
 
 
+def fill_kalshi_prop_trades(p: Pipeline, series: tuple[str, ...] = tuple(PROP_SERIES)) -> None:
+    """Pre-tip fill tape ([tip - 48h, tip]) for settled prop markets that traded before tip (per their
+    hourly candles), newest games first. Needed to backtest resting orders: candles can't show fills."""
+    kalshi = KalshiClient(p, get_settings().kalshi_base_url, SPORT, LEAGUE)
+    todo = _rows(f"""
+        SELECT m.id, m.ticker, coalesce((m.extra->>'historical')::bool, false),
+               extract(epoch FROM greatest(m.open_time, g.scheduled_at - interval '{PROP_CANDLE_HOURS} hours'))::bigint,
+               extract(epoch FROM g.scheduled_at)::bigint
+        FROM snap.exchange_market m JOIN game.game g ON g.id = m.game_id
+        WHERE m.venue='kalshi' AND m.series_ticker = ANY(:series) AND m.result IS NOT NULL
+          AND g.status_name = 'STATUS_FINAL' AND m.open_time < g.scheduled_at
+          AND EXISTS (SELECT 1 FROM snap.exchange_candle c WHERE c.market_id = m.id AND c.volume > 0
+                      AND c.period_end <= g.scheduled_at)
+          AND NOT EXISTS (SELECT 1 FROM raw.fetch_log f WHERE f.source='kalshi' AND f.endpoint='trades'
+                          AND f.status = 200 AND (f.ctx->>'market_id')::int = m.id)
+        ORDER BY g.scheduled_at DESC""", series=list(series))
+
+    def one(row):
+        mid, ticker, historical, start, end = row
+        for f in kalshi.trades(mid, ticker, historical, start, end):
+            p.process(f)
+
+    log.info("kalshi prop trade tapes to fetch: %d", len(todo))
+    _progress("kalshi prop trades", todo, one, p, every=1000)
+
+
 def backfill_kalshi(p: Pipeline) -> None:
     with job_run("backfill_kalshi", p):
         fill_kalshi_markets(p)

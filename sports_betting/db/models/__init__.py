@@ -8,6 +8,7 @@ from sports_betting.db.models.snap import (
     ExchangeCandle,
     ExchangeMarket,
     ExchangeQuoteSnapshot,
+    ExchangeTrade,
     InjurySnapshot,
     PropSnapshot,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "ExchangeCandle",
     "ExchangeMarket",
     "ExchangeQuoteSnapshot",
+    "ExchangeTrade",
     "ExternalId",
     "FetchLog",
     "Game",
