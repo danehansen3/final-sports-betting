@@ -183,3 +183,38 @@ The 2025-26 candles were still downloading.
 - **Diagnostic (raw model, w = 1):** even growth ranking picked about 100% sub-20¢ contracts, because the
   model's errors sit exactly in the tails. Shrinkage is the guard that matters. Next guards: a price band
   and a dispersion fitted on the players Kalshi lists (rotation players, not the whole league).
+
+### Props: full two-season result (2026-12-05, run `20261205T235628Z_props`, git `bad6d25`)
+Validation is 2025-26 (51k Kalshi markets) and test is 2026-27 to date (58k). Decisions are taken 60
+minutes before tip. The table shows log loss and the shrink weight w, which is fitted on validation.
+
+| Model | w | Validation: model / shrunk / Kalshi | Test: model / shrunk / Kalshi |
+|---|---|---|---|
+| nb | 0.05 | 0.5304 / 0.5154 / 0.5155 | 0.4975 / 0.4792 / 0.4791 |
+| nb_ctx | 0.05 | 0.5301 / 0.5154 / 0.5155 | 0.4962 / 0.4791 / 0.4791 |
+| ladder | 0.45 | 0.5129 / 0.5127 / 0.5128 | 0.4796 / 0.4794 / 0.4796 |
+| poly | — | only 438 validation markets have a pre-tip Polymarket fill | — |
+| anchored | 0.25 | 0.5171 / 0.5146 / 0.5149 | 0.4806 / 0.4791 / 0.4791 |
+| hgb | 0.10 | 0.5229 / 0.5147 / 0.5149 | 0.4807 / 0.4790 / 0.4791 |
+
+- **No model meets the go-live gate.** The best gains are 0.0001–0.0003 in log loss. Betting results:
+  - `anchored` grew the bankroll +22% on 69 validation bets, but its CLV CI was negative and it lost on
+    test.
+  - Other variants have fewer than 30 bets. They are noise.
+- **Kalshi's prop mid is calibrated in every price bucket in both seasons.** The hit rate is within about 1
+  point of the mid from 4¢ to 96¢. There is no favorite–longshot bias.
+- **Taking liquidity loses everywhere.**
+  - The average return of buying YES at the ask (or NO at the bid) is negative in every bucket, after the
+    fee and half the spread.
+  - Half the spread plus the fee costs about 3¢ at 50¢.
+  - Spreads narrowed from about 8¢ (2025-26) to about 3¢ (2026-27).
+- **Polymarket props are mostly an in-game market.** About 98% of prop fill volume comes after tip, so
+  Polymarket gives little pre-tip consensus on props.
+- **Conclusion.** Pre-game box-score models, market microstructure features and cross-venue prices can't
+  beat a calibrated mid by the 3¢ it costs to cross. The structural edge left is on the **maker** side:
+  - post near the calibrated mid;
+  - earn the spread instead of paying it (Kalshi charges takers);
+  - the risk is adverse selection.
+
+  Next: download Kalshi's trade tape (`/markets/trades`, `/historical/trades`, with the taker's side) and
+  backtest resting orders with conservative fill rules.
