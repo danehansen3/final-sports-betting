@@ -245,3 +245,30 @@ minutes before tip. The table shows log loss and the shrink weight w, which is f
   prop ladders (`snap.exchange_quote_snapshot`). The test is: Polymarket ask (or 1 − bid) vs the Kalshi mid
   at the same moment, after Polymarket's fee. It can be judged after a few weeks of games. This is the
   highest-value open question for props.
+
+### Maker (resting-order) backtest (2026-12-06, run `20261206T075302Z_maker`, `sb props-maker`)
+Built from the Kalshi trade tape: 2.2M pre-tip fills on 110k prop markets, in `snap.exchange_trade`.
+- **Protocol** (see `props/maker.py`):
+  - At tip − 60 minutes or tip − 180 minutes, post a YES bid and a YES offer. Either join the best
+    price or improve it by 1¢.
+  - Skip a market if it traded through our prices between the quote candle and the decision.
+  - Fills come only from later pre-tip trades:
+    - *through*: a trade prints beyond our price (conservative);
+    - *touch*: a taker hits our price (ignores the queue; optimistic).
+  - The maker fee is 0.0175·p(1−p). CIs are per fill and clustered by player ladder.
+- **2025-26 (half-spread about 1.5¢): profitable.** Every 60-minute variant earned +1.0 to +1.7¢ per
+  fill, with ladder-clustered CIs above zero. The edge came from the NO side: selling YES ("overs") to
+  takers earned +1.6 to +2.4¢. Our YES bids lost money.
+- **2026-27 (half-spread about 1¢): unprofitable.** Every variant loses 0.5 to 1.6¢ per fill, with CIs
+  below zero. No side or price bucket is reliably positive. The NO side shows positive CLV against the
+  pre-tip close (+0.6 to +1.4¢) but negative settlement P&L. Fills cluster where late news, such as
+  lineups around tip − 30 minutes, moves the outcome after the last pre-tip candle.
+- **Reading.** Competition halved Kalshi prop spreads between seasons, which removed the naive maker
+  edge. Today's market is efficient for both takers and naive makers.
+- **What's left:**
+  1. Cross-venue execution against Polymarket books. This needs a few weeks of the live quote
+     snapshots, which started 2026-12-05.
+  2. A news-aware maker: pull quotes around injury and lineup updates, using the 5-minute injury
+     snapshots.
+  3. A different market where spreads are still wide. In 2026-27, steals, blocks and PRA ladders are
+     thinner than pts/reb/ast/3pm.

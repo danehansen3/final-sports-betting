@@ -71,6 +71,12 @@ def cmd_props_backtest(args) -> None:
                                    train_seasons=args.train_seasons, max_spread=args.max_spread), models)
 
 
+def cmd_props_maker(args) -> None:
+    from sports_betting.props.maker import run_maker_backtest
+
+    run_maker_backtest(tuple(int(x) for x in args.minutes.split(",")))
+
+
 def cmd_qc(_args) -> None:
     from sports_betting.ingest.qc import print_qc
 
@@ -154,6 +160,9 @@ def main(argv: list[str] | None = None) -> None:
     pb.add_argument("--max-spread", type=float, default=0.10)
     pb.add_argument("--models", default=None, help="comma list; default all (nb,nb_ctx,ladder,anchored,hgb)")
     pb.set_defaults(fn=cmd_props_backtest)
+    pm = sub.add_parser("props-maker", help="resting-order backtest on Kalshi prop ladders (trade tape)")
+    pm.add_argument("--minutes", default="60,180", help="decision times, minutes before tip")
+    pm.set_defaults(fn=cmd_props_maker)
     tr = sub.add_parser("train", help="fit a production model on all completed games")
     tr.add_argument("--model", default="hgb")
     tr.add_argument("--promote", action="store_true", help="pin this version as production")
