@@ -208,8 +208,12 @@ minutes before tip. The table shows log loss and the shrink weight w, which is f
     fee and half the spread.
   - Half the spread plus the fee costs about 3¢ at 50¢.
   - Spreads narrowed from about 8¢ (2025-26) to about 3¢ (2026-27).
-- **Polymarket props are mostly an in-game market.** About 98% of prop fill volume comes after tip, so
-  Polymarket gives little pre-tip consensus on props.
+- **Polymarket prop volume by timing** (full tape; corrects an early-sample claim of "98% in-game"):
+
+  | Season | In-game | Last hour before tip | Earlier |
+  |---|---|---|---|
+  | 2025-26 | 40% | 12% | 48% |
+  | 2026-27 | 27% | 26% | 47% |
 - **Conclusion.** Pre-game box-score models, market microstructure features and cross-venue prices can't
   beat a calibrated mid by the 3¢ it costs to cross. The structural edge left is on the **maker** side:
   - post near the calibrated mid;
@@ -218,3 +222,26 @@ minutes before tip. The table shows log loss and the shrink weight w, which is f
 
   Next: download Kalshi's trade tape (`/markets/trades`, `/historical/trades`, with the taker's side) and
   backtest resting orders with conservative fill rules.
+
+### Cross-venue: Kalshi mid vs Polymarket fills (2026-12-06, run `20261206T033127Z_props`)
+- **Polymarket is the noisier venue.** On the contracts both venues trade (4,248 test markets), the
+  `poly` price is unbiased (mean 0.47 vs Kalshi 0.475) but has worse log loss: 0.6305 vs Kalshi's
+  0.6213. Validation agrees. Using Polymarket to correct Kalshi doesn't work (w = 0).
+- **The reverse looked huge at first: bet Polymarket toward the Kalshi mid.**
+  - Gaps ≥ 3¢ gave +30–50% per dollar in both seasons.
+  - Kalshi hardly moves toward Polymarket by the close, so Kalshi leads.
+- **But the effect fades with liquidity.** The largest gaps are fills of 1–10 shares at absurd prices,
+  e.g. 0.25 vs a Kalshi mid of 0.925. Requiring pre-decision Polymarket volume, 10–90¢ contracts and
+  gaps ≥ 3¢:
+
+  | Pre-decision volume | n | P&L per contract |
+  |---|---|---|
+  | ≥ 50 shares | 479 | +10.8¢ |
+  | ≥ 200 shares | 203 | +6.6¢ (2025-26 ≈ 0) |
+  | ≥ 1,000 shares | 63 | −1.4¢ |
+
+  A last fill isn't an executable price, so this stays **unproven**.
+- **How to test it properly.** Since 2026-12-05 the 5-minute collector snapshots bid/ask for both venues'
+  prop ladders (`snap.exchange_quote_snapshot`). The test is: Polymarket ask (or 1 − bid) vs the Kalshi mid
+  at the same moment, after Polymarket's fee. It can be judged after a few weeks of games. This is the
+  highest-value open question for props.
